@@ -1,4 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { PainelMetaAnual } from './components/PainelMetaAnual';
+import type { MetaAnualCalculo } from './supabase/functions/_shared/metaAnual';
 
 // PainelTV — tela pública (sem login) pra exibir o faturamento do mês numa TV.
 // Lê de um endpoint PÚBLICO (get-faturamento-publico) que exige um token secreto
@@ -53,7 +55,20 @@ interface Dados {
      * o painel segue exatamente como era, sem o gráfico e sem erro.
      */
     semana?: DiaSemana[];
+    /**
+     * Meta anual já calculada pelo servidor. Presente SÓ com a meta ligada e lida
+     * sem erro; ausente (função antiga, meta desligada ou falha) -> a TV fica só
+     * no painel do mês, exatamente como antes.
+     */
+    meta?: MetaAnualCalculo;
 }
+
+/**
+ * Com meta ligada, a parede ALTERNA: mês, meta, mês... Os dois juntos não cabem
+ * com número legível de longe — cada um tem o seu número gigante. 20 s dá para
+ * ler os dois e ver a troca várias vezes por minuto de quem passa.
+ */
+const ALTERNA_MS = 20_000;
 
 const STALE_MIN = 15; // acima disso sem coleta bem-sucedida, o painel se marca desatualizado
 
@@ -147,6 +162,15 @@ const PainelTV: React.FC = () => {
     const [animar, setAnimar] = useState(false);         // animação de "dinheiro entrando"
     const [delta, setDelta] = useState<number | null>(null); // quanto subiu (R$)
     useEffect(() => { somLigadoRef.current = somLigado; }, [somLigado]);
+
+    // Alternância mês <-> meta. Sem meta na resposta, a vista volta para o mês.
+    const temMeta = !!dados?.meta;
+    const [vistaMeta, setVistaMeta] = useState(false);
+    useEffect(() => {
+        if (!temMeta) { setVistaMeta(false); return; }
+        const id = setInterval(() => setVistaMeta(v => !v), ALTERNA_MS);
+        return () => clearInterval(id);
+    }, [temMeta]);
 
     // Toca o arquivo de caixa registradora (se já decodificado e o som ligado).
     const tocarSom = useCallback(() => {
@@ -353,6 +377,10 @@ const PainelTV: React.FC = () => {
                 <p className="text-3xl font-medium text-white/60 animate-pulse">Carregando…</p>
             ) : (
                 <>
+                    {vistaMeta && dados.meta ? (
+                        <PainelMetaAnual meta={dados.meta} variante="tv" />
+                    ) : (
+                    <>
                     <p className="text-xl md:text-2xl font-medium uppercase tracking-[0.2em] text-white/60 mb-4">Faturamento do mês</p>
                     <p className="font-semibold leading-none tracking-tight" style={{
                         fontSize: 'clamp(3rem, 12vw, 11rem)',
@@ -457,6 +485,18 @@ const PainelTV: React.FC = () => {
                             </div>
                         );
                     })()}
+                    </>
+                    )}
+
+                    {/* Qual das duas telas está no ar — pontinhos discretos no topo. */}
+                    {temMeta && (
+                        <div className="absolute top-6 right-8 flex items-center gap-2 text-white/40 text-sm md:text-base font-medium">
+                            <span className={!vistaMeta ? 'text-white/80' : undefined}>Mês</span>
+                            <span className={`w-2 h-2 rounded-full ${!vistaMeta ? 'bg-emerald-300' : 'bg-white/25'}`} />
+                            <span className={`w-2 h-2 rounded-full ${vistaMeta ? 'bg-amber-300' : 'bg-white/25'}`} />
+                            <span className={vistaMeta ? 'text-white/80' : undefined}>Meta</span>
+                        </div>
+                    )}
 
                     {/* ------------------------------------------------------------------
                         RODAPÉ — o que é serviço, não manchete.

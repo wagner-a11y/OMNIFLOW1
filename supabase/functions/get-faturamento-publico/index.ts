@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { hojeYMD, mesCorrente, semanaCorrente } from './semana.ts';
+import { calcularMetaAnual, lerMetaAnualConfig, type MetaAnualCalculo } from '../_shared/metaAnual.ts';
 
 // get-faturamento-publico
 // Endpoint PÚBLICO (sem JWT) para o Painel da TV, que roda sem login.
@@ -124,6 +125,28 @@ Deno.serve(async (req) => {
     // e distribuir um total mensal pelos dias seria inventar data de emissão.
     const totalTms = num(data.total);
     const totalComAjuste = totalTms != null ? totalTms + ajuste : totalTms;
+
+    // --- Meta anual (painel inverso da campanha) ---
+    // ISOLADA, mesma regra da semana e do ajuste: qualquer falha aqui (colunas
+    // que ainda não existem, config torta, erro de rede) OMITE o campo `meta` e a
+    // TV mostra o faturamento do mês como sempre. Desligada também omite.
+    // select('*') de propósito: citar meta_anual_* por nome quebraria a consulta
+    // num banco onde a migration ainda não rodou; '*' só não traz as colunas.
+    // O mês ao vivo é o MESMO total que a parede mostra (TMS + NFS do mês).
+    let meta: MetaAnualCalculo | undefined;
+    try {
+      const { data: cfgLinha, error: erroCfg } = await db
+        .from('system_config')
+        .select('*')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (erroCfg) throw new Error(erroCfg.message);
+      const cfg = lerMetaAnualConfig(cfgLinha as Record<string, unknown> | null);
+      if (cfg?.ativa) meta = calcularMetaAnual(cfg, mesCorrente(), hojeYMD(), totalComAjuste ?? 0);
+    } catch (e) {
+      console.warn('meta anual indisponível (painel segue só com o mês):', (e as Error).message);
+    }
+
     return json({
       total: totalComAjuste,
       // Quem precisa da composição (Dashboard) lê as duas partes; a TV usa só o total.
@@ -144,6 +167,8 @@ Deno.serve(async (req) => {
       // AUSENTE quando a série falhou ou está vazia — o painel trata como
       // "sem gráfico" e desenha o resto normalmente.
       ...(semana ? { semana } : {}),
+      // Presente só com a meta LIGADA e lida sem erro. Ausente = TV como sempre.
+      ...(meta ? { meta } : {}),
     });
   } catch (e) {
     return json({ error: 'falha ao ler faturamento', detalhe: (e as Error).message }, 502);
