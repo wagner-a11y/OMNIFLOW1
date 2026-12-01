@@ -172,7 +172,11 @@ const PainelTV: React.FC = () => {
     const somLigadoRef = useRef(true);
     const prevCtesRef = useRef<number | null>(null);  // ctes da leitura anterior (detecção)
     const prevTotalRef = useRef<number | null>(null); // total anterior (p/ calcular o +R$)
-    const [somAtivado, setSomAtivado] = useState(false); // usuário liberou o AudioContext?
+    // Som NASCE LIGADO; o botão do canto só serve para desligar. O que pode
+    // impedir o som é o navegador: a política de autoplay do Chrome segura o
+    // AudioContext até a primeira interação com a página. `somBloqueado` é esse
+    // estado — mostrado na tela, para ninguém achar que está ligado sem estar.
+    const [somBloqueado, setSomBloqueado] = useState(true);
     const [somLigado, setSomLigado] = useState(true);    // toggle on/off
     const [animar, setAnimar] = useState(false);         // animação de "dinheiro entrando"
     const [delta, setDelta] = useState<number | null>(null); // quanto subiu (R$)
@@ -212,38 +216,48 @@ const PainelTV: React.FC = () => {
         return () => clearTimeout(t);
     }, [entradaMeta]);
 
-    // Toca o arquivo de caixa registradora (se já decodificado e o som ligado).
+    // Toca o arquivo de caixa registradora (se já decodificado, liberado e ligado).
     const tocarSom = useCallback(() => {
         const ctx = audioCtxRef.current;
         const buf = audioBufferRef.current;
-        if (!ctx || !buf || !somLigadoRef.current) return;
+        if (!ctx || !buf || !somLigadoRef.current || ctx.state !== 'running') return;
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.connect(ctx.destination);
         src.start();
     }, []);
 
-    // Libera o AudioContext (precisa de gesto do usuário), baixa+decodifica o
-    // /coin.mp3 e dá um preview do som.
-    const ativarSom = async () => {
-        try {
-            if (!audioCtxRef.current) {
-                const AC = window.AudioContext || (window as any).webkitAudioContext;
-                audioCtxRef.current = new AC();
-            }
-            const ctx = audioCtxRef.current;
-            await ctx.resume();
-            setSomAtivado(true);
-            setSomLigado(true);
-            somLigadoRef.current = true;
-            if (!audioBufferRef.current) {
-                const res = await fetch(SOM_URL);
-                const arr = await res.arrayBuffer();
-                audioBufferRef.current = await ctx.decodeAudioData(arr);
-            }
-            tocarSom(); // confirma que o som funciona
-        } catch { /* sem Web Audio / falha ao carregar: ignora */ }
-    };
+    // Prepara o som AO ABRIR, sem esperar botão: cria o AudioContext, baixa e
+    // decodifica o /coin.mp3 (decodificar funciona mesmo com o contexto
+    // suspenso) e tenta liberar. Se o navegador segurar, QUALQUER toque ou tecla
+    // na página libera — não precisa achar botão nenhum.
+    useEffect(() => {
+        const AC = window.AudioContext
+            ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AC) return;
+        const ctx = new AC();
+        audioCtxRef.current = ctx;
+        const atualizar = () => setSomBloqueado(ctx.state !== 'running');
+        ctx.addEventListener('statechange', atualizar);
+        atualizar();
+        // Sem gesto, o Chrome deixa esta promessa pendente (não rejeita): ela
+        // resolve sozinha se a página tiver permissão de som.
+        ctx.resume().catch(() => { /* sem permissão ainda: espera o gesto */ });
+        fetch(SOM_URL)
+            .then(r => r.arrayBuffer())
+            .then(a => ctx.decodeAudioData(a))
+            .then(b => { audioBufferRef.current = b; })
+            .catch(() => { /* sem o arquivo: painel segue mudo, sem erro */ });
+        const liberar = () => { if (ctx.state !== 'running') ctx.resume().catch(() => { /* idem */ }); };
+        const eventos = ['pointerdown', 'keydown', 'touchstart'] as const;
+        eventos.forEach(e => window.addEventListener(e, liberar));
+        return () => {
+            eventos.forEach(e => window.removeEventListener(e, liberar));
+            ctx.removeEventListener('statechange', atualizar);
+            if (audioCtxRef.current === ctx) audioCtxRef.current = null;
+            ctx.close().catch(() => { /* já fechado */ });
+        };
+    }, []);
 
     // Detecção de CTe novo: ctes subiu vs a leitura anterior -> som + animação.
     // Ignora a 1ª leitura (prev null) e quedas (ex.: restauração de teste).
@@ -596,18 +610,18 @@ const PainelTV: React.FC = () => {
                 </>
             )}
 
-            {/* Canto inferior esquerdo: controle de som (sempre visível) */}
+            {/* Canto inferior esquerdo: som. Nasce ON; o botão é para DESLIGAR.
+                Bloqueado pelo navegador: o toque que chega aqui já libera o áudio
+                (listener global), então este clique NÃO alterna — senão o primeiro
+                toque, feito para liberar, desligaria o som. */}
             <div className="absolute bottom-6 left-8">
-                {!somAtivado ? (
-                    <button onClick={ativarSom} className="flex items-center gap-2 text-white/60 hover:text-white text-base md:text-lg font-medium border border-white/25 rounded-lg px-3 py-1.5 transition-colors">
-                        🔔 Ativar som
-                    </button>
-                ) : (
-                    <button onClick={() => setSomLigado(s => !s)} className="flex items-center gap-2 text-white/40 hover:text-white/80 text-base md:text-lg font-medium transition-colors">
-                        <span className={`w-2.5 h-2.5 rounded-full ${somLigado ? 'bg-emerald-400' : 'bg-white/30'}`} />
-                        Som: {somLigado ? 'on' : 'off'}
-                    </button>
-                )}
+                <button
+                    onClick={() => { if (!somBloqueado) setSomLigado(s => !s); }}
+                    className={`flex items-center gap-2 text-base md:text-lg font-medium transition-colors ${somLigado && somBloqueado ? 'text-amber-200/80' : 'text-white/40 hover:text-white/80'}`}
+                >
+                    <span className={`w-2.5 h-2.5 rounded-full ${!somLigado ? 'bg-white/30' : somBloqueado ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
+                    {!somLigado ? 'Som: off' : somBloqueado ? 'Som: toque na tela para liberar' : 'Som: on'}
+                </button>
             </div>
         </div>
     );
