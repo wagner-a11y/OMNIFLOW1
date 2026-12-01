@@ -37,9 +37,9 @@ interface Dados {
     totalTms?: number | null;
     ctes: number | null;
     /**
-     * Continua vindo do endpoint, mas NÃO é mais desenhado: virou a barra de
-     * hoje no gráfico da semana, e repetir o mesmo número duas vezes na parede
-     * era ruído. Mantido no tipo porque o contrato do endpoint não mudou.
+     * No painel do mês NÃO é desenhado: lá virou a barra de hoje no gráfico da
+     * semana. No painel da META é desenhado (discreto, na faixa do ritmo), porque
+     * a meta não tem o gráfico da semana e o time pediu o "faturado hoje" na parede.
      */
     totalHoje: number | null;
     // Dois números: faturamento autorizado e valor travado (pendências não transmitidas/rejeitadas).
@@ -386,7 +386,7 @@ const PainelTV: React.FC = () => {
             ) : (
                 <>
                     {dados.meta ? (
-                        <PainelMetaAnual meta={dados.meta} variante="tv" entrada={entradaMeta} />
+                        <PainelMetaAnual meta={dados.meta} variante="tv" entrada={entradaMeta} faturadoHoje={dados.totalHoje} />
                     ) : (
                     <>
                     <p className="text-xl md:text-2xl font-medium uppercase tracking-[0.2em] text-white/60 mb-4">Faturamento do mês</p>

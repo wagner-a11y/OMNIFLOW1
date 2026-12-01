@@ -94,7 +94,13 @@ export const PainelMetaAnual: React.FC<{
     variante: 'tv' | 'dashboard';
     /** Só a TV passa: CTe novo -> brilho no número e "+R$ entrou" por alguns segundos. */
     entrada?: EntradaMeta | null;
-}> = ({ meta, variante, entrada }) => {
+    /**
+     * Só a TV passa: o faturado HOJE (CT-e autorizado, sem NFS). Vai na mesma faixa
+     * do ritmo, ao lado do "por dia útil" — é a comparação que interessa (o alvo do
+     * dia x o que já entrou), sem abrir um bloco novo na parede.
+     */
+    faturadoHoje?: number | null;
+}> = ({ meta, variante, entrada, faturadoHoje }) => {
     const tv = variante === 'tv';
     const faltaMostrada = useNumeroAnimado(meta.falta);
     const pctBarra = Math.min(100, Math.max(0, meta.percentual));
@@ -207,11 +213,21 @@ export const PainelMetaAnual: React.FC<{
                         </div>
 
                         {/* Ritmo */}
-                        {meta.diasUteisRestantes > 0 && (
+                        {(meta.diasUteisRestantes > 0 || faturadoHoje != null) && (
                             <p className={`mt-6 rounded-full bg-white/10 border border-white/15 font-semibold ${t.ritmo}`}>
-                                Faltam {meta.diasUteisRestantes} {meta.diasUteisRestantes === 1 ? 'dia útil' : 'dias úteis'}
-                                <span className="text-white/40 mx-2">·</span>
-                                <span className="text-emerald-200">R$ {formatCur(meta.porDiaUtil)}</span> por dia útil
+                                {meta.diasUteisRestantes > 0 && (
+                                    <>
+                                        Faltam {meta.diasUteisRestantes} {meta.diasUteisRestantes === 1 ? 'dia útil' : 'dias úteis'}
+                                        <span className="text-white/40 mx-2">·</span>
+                                        <span className="text-emerald-200">R$ {formatCur(meta.porDiaUtil)}</span> por dia útil
+                                    </>
+                                )}
+                                {faturadoHoje != null && (
+                                    <>
+                                        {meta.diasUteisRestantes > 0 && <span className="text-white/40 mx-2">·</span>}
+                                        <span className="text-white/60 font-medium">hoje</span> R$ {formatCur(faturadoHoje)}
+                                    </>
+                                )}
                             </p>
                         )}
 
