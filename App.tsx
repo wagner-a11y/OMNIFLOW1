@@ -108,6 +108,9 @@ import { PipefyAutocomplete } from './components/PipefyAutocomplete';
 import { PipefyBoard } from './components/PipefyBoard';
 import { FaturamentoHistorico as FaturamentoHistoricoCorpo, SeletorMes } from './components/FaturamentoHistorico';
 import { resumirMeses, calcularRitmo, diaCorrenteBRT, nomeMes } from './utils/faturamentoHistorico';
+import { PainelMetaAnual } from './components/PainelMetaAnual';
+import { ConfigMetaAnual } from './components/ConfigMetaAnual';
+import { calcularMetaAnual, type MetaAnualConfig } from './supabase/functions/_shared/metaAnual';
 import { RouteMap, MapErrorBoundary } from './components/RouteMap';
 import { getIcmsRate, getUF, getStandardIcmsRules } from './utils/icms';
 import {
@@ -134,6 +137,7 @@ import {
     getAjusteManual, upsertAjusteManual, mesCorrenteBRT, type AjusteManual,
     FaturamentoCache,
     getFaturamentoHistorico, getFaturamentoDiario, type FaturamentoHistorico,
+    getMetaAnualConfig,
     getPainelTvToken,
     getSystemConfig,
     updateSystemConfig,
@@ -260,6 +264,8 @@ const App: React.FC = () => {
     // Mês escolhido no bloco de faturamento. `ajuste` acima é sempre o DESTE mês.
     const [mesFat, setMesFat] = useState<string>(() => mesCorrenteBRT());
     const mesFatRef = useRef(mesFat);   // descarta leitura de ajuste de um mês que já foi trocado
+    // Meta anual (painel inverso). null = sem migration / falha -> nada aparece.
+    const [metaCfg, setMetaCfg] = useState<MetaAnualConfig | null>(null);
     const [painelTvToken, setPainelTvToken] = useState<string | null>(null);
     const [customers, setCustomers] = useState<Customer[]>([]);
     const [fedTaxes, setFedTaxes] = useState<FederalTaxes>({ pis: 0.65, cofins: 3.0, csll: 1.08, irpj: 1.2, insurancePolicyRate: 0.035 });
@@ -271,7 +277,7 @@ const App: React.FC = () => {
     // Seções da barra lateral. Mapa vazio = TODAS recolhidas, que é como a tela nasce.
     // A mesma chave serve pro subgrupo "Ações do Comercial" dentro de Comercial.
     const [secoesAbertas, setSecoesAbertas] = useState<Record<string, boolean>>({});
-    const [configTab, setConfigTab] = useState<'financial' | 'customers' | 'fleet' | 'users' | 'identity' | 'goals' | 'icms' | 'custos'>('financial');
+    const [configTab, setConfigTab] = useState<'financial' | 'customers' | 'fleet' | 'users' | 'identity' | 'goals' | 'icms' | 'custos' | 'meta-anual'>('financial');
     const [searchQuery, setSearchQuery] = useState('');
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
     const [showConfigModal, setShowConfigModal] = useState(false);
@@ -599,6 +605,7 @@ const App: React.FC = () => {
             setAjusteRascunho(aj.valor ? maskCurrency(aj.valor) : '');
             // Nunca lança: falha vira null e o bloco segue só com o mês corrente.
             setHistoricoFat(await getFaturamentoHistorico());
+            setMetaCfg(await getMetaAnualConfig());   // nunca lança: falha vira null (painel some)
             setPainelTvToken(await getPainelTvToken());
             const configData = await getSystemConfig();
             if (configData) {
@@ -651,6 +658,8 @@ const App: React.FC = () => {
             })
             .on('postgres_changes', { event: '*', schema: 'public', table: 'system_config' }, () => {
                 console.log('Real-Time Update: system_config');
+                // Master ligou/desligou a meta em outra máquina: reflete aqui sem F5.
+                getMetaAnualConfig().then(setMetaCfg);
                 getSystemConfig().then(data => {
                     if (data) {
                         setFedTaxes(data);
@@ -786,6 +795,17 @@ const App: React.FC = () => {
     // Mês passado só existe na tela quando o histórico leu. Sem ele, é o bloco de sempre.
     const mesPassadoFat = !!historicoFat && mesFat !== mesAtualFat;
     const resumoSelFat = resumosFat.find(r => r.mes === mesFat) ?? null;
+
+    // Meta anual: o mês ao vivo é o MESMO número do painel do mês corrente
+    // (TMS do cache + NFS do mês corrente) — não o do mês escolhido no seletor.
+    // `ajuste` acompanha o seletor, então no mês passado a NFS do corrente vem do histórico.
+    const ajusteMesCorrente = mesFat === mesAtualFat ? (ajuste?.valor ?? 0) : (historicoFat?.ajustes[mesAtualFat] ?? 0);
+    const metaCalc = useMemo(
+        () => (metaCfg?.ativa
+            ? calcularMetaAnual(metaCfg, mesAtualFat, hojeFat, (faturamento?.total ?? 0) + ajusteMesCorrente)
+            : null),
+        [metaCfg, mesAtualFat, hojeFat, faturamento, ajusteMesCorrente],
+    );
 
     const maskCurrency = (val: string | number) => {
         let value = typeof val === 'number' ? val.toFixed(2) : val;
@@ -3196,6 +3216,11 @@ Disponibilidade: ${disponibilidade}`;
                                 </div>
                             </div>
 
+                            {/* ===== Meta anual (campanha) — só com meta_anual_ativa = true =====
+                                Acima do faturamento do mês: é a manchete da campanha. Desligada
+                                (ou sem migration), não existe nada aqui e o Dashboard fica igual. */}
+                            {metaCalc && <PainelMetaAnual meta={metaCalc} variante="dashboard" />}
+
                             {/* ===== Faturamento do mês — TMS + ajuste manual das NFS fora do TMS =====
                                 O cron atualiza o TMS a cada 2 min (realtime). O ajuste é digitado
                                 pelo master e some sozinho na virada do mês: a chave é 'YYYY-MM' e
@@ -5356,6 +5381,8 @@ Disponibilidade: ${disponibilidade}`;
                                         { id: 'customers', label: 'Clientes', icon: Users },
                                         { id: 'financial', label: 'Tributação', icon: Percent },
                                         { id: 'goals', label: 'Metas', icon: Target },
+                                        // Meta anual: aba SÓ para master (a RLS é quem trava a escrita).
+                                        ...(ehMaster ? [{ id: 'meta-anual', label: 'Meta anual', icon: Award }] : []),
                                         { id: 'fleet', label: 'Frota/ANTT', icon: Truck },
                                         { id: 'icms', label: 'Regras ICMS', icon: FileText },
                                         { id: 'custos', label: 'Custos Ocultos', icon: Lock },
@@ -5536,6 +5563,14 @@ Disponibilidade: ${disponibilidade}`;
                                                 );
                                             })}
                                         </div>
+                                    )}
+                                    {configTab === 'meta-anual' && (
+                                        <ConfigMetaAnual
+                                            ehMaster={ehMaster}
+                                            config={metaCfg}
+                                            onSalvo={setMetaCfg}
+                                            onFeedback={showFeedback}
+                                        />
                                     )}
                                     {configTab === 'fleet' && (
                                         <div className="space-y-6">

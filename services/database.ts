@@ -2,6 +2,7 @@
 import { supabase } from './supabase';
 import { FreightCalculation, Customer, FederalTaxes, User, ANTTCoefficients } from '../types';
 import type { DiaFaturamento } from '../utils/faturamentoHistorico';
+import { lerMetaAnualConfig, type MetaAnualConfig } from '../supabase/functions/_shared/metaAnual';
 
 // =================== PROFILES (Supabase Auth) ===================
 // Perfil único do usuário autenticado (papel + nome), lido após o login via Auth.
@@ -299,6 +300,46 @@ export const updateSystemConfig = async (config: FederalTaxes): Promise<boolean>
         return false;
     }
     return true;
+};
+
+// =================== META ANUAL (painel inverso) ===================
+// Colunas meta_anual_* de system_config. Leitura e escrita SEPARADAS de
+// getSystemConfig/updateSystemConfig de propósito: o update geral regrava todas
+// as colunas da linha, e se ele passasse a citar meta_anual_* qualquer save de
+// impostos quebraria num banco onde a migration ainda não rodou.
+
+/**
+ * null = painel não existe (migration não rodou, erro de leitura, config torta).
+ * Quem chama trata null igual a desligado: nunca derruba o Dashboard.
+ */
+export const getMetaAnualConfig = async (): Promise<MetaAnualConfig | null> => {
+    try {
+        const { data, error } = await supabase.from('system_config').select('*').eq('id', 'default').maybeSingle();
+        if (error) { console.warn('getMetaAnualConfig:', error.message); return null; }
+        return lerMetaAnualConfig(data);
+    } catch (e) {
+        console.warn('getMetaAnualConfig falhou:', (e as Error).message);
+        return null;
+    }
+};
+
+/** Só master (RLS sc_update com is_master). Grava SÓ as colunas da meta. */
+export const updateMetaAnualConfig = async (cfg: MetaAnualConfig): Promise<{ success: boolean; error?: string }> => {
+    const { error } = await supabase
+        .from('system_config')
+        .update({
+            meta_anual_ativa: cfg.ativa,
+            meta_anual_valor: cfg.valor,
+            meta_anual_meses_fixos: cfg.mesesFixos,
+            meta_anual_gancho: cfg.gancho,
+            updated_at: new Date().toISOString(),
+        })
+        .eq('id', 'default');
+    if (error) {
+        console.error('updateMetaAnualConfig:', error.message);
+        return { success: false, error: error.message };
+    }
+    return { success: true };
 };
 
 // =================== FREIGHT CALCULATIONS ===================
