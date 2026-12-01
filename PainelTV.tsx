@@ -59,16 +59,16 @@ interface Dados {
      * Meta anual já calculada pelo servidor. Presente SÓ com a meta ligada e lida
      * sem erro; ausente (função antiga, meta desligada ou falha) -> a TV fica só
      * no painel do mês, exatamente como antes.
+     *
+     * PRESENTE = A PAREDE É SÓ DA META. Durante a campanha a TV não alterna: o
+     * painel do mês continua no código, intacto, e volta sozinho no primeiro poll
+     * depois que o master desligar a meta (o campo some da resposta).
      */
     meta?: MetaAnualCalculo;
 }
 
-/**
- * Com meta ligada, a parede ALTERNA: mês, meta, mês... Os dois juntos não cabem
- * com número legível de longe — cada um tem o seu número gigante. 20 s dá para
- * ler os dois e ver a troca várias vezes por minuto de quem passa.
- */
-const ALTERNA_MS = 20_000;
+/** Quanto tempo o "+R$ entrou" fica na tela da meta depois de um CTe novo. */
+const FLASH_META_MS = 6_000;
 
 const STALE_MIN = 15; // acima disso sem coleta bem-sucedida, o painel se marca desatualizado
 
@@ -163,14 +163,16 @@ const PainelTV: React.FC = () => {
     const [delta, setDelta] = useState<number | null>(null); // quanto subiu (R$)
     useEffect(() => { somLigadoRef.current = somLigado; }, [somLigado]);
 
-    // Alternância mês <-> meta. Sem meta na resposta, a vista volta para o mês.
-    const temMeta = !!dados?.meta;
-    const [vistaMeta, setVistaMeta] = useState(false);
+    // Meta ligada -> só a meta na parede. O flash da meta ("+R$ entrou") dura mais
+    // que a chuva de notas: o número que cai é o assunto, precisa dar tempo de ler.
+    // `chave` muda a cada CTe para reiniciar a animação mesmo com o mesmo valor.
+    const mostrarMeta = !!dados?.meta;
+    const [entradaMeta, setEntradaMeta] = useState<{ valor: number | null; chave: number } | null>(null);
     useEffect(() => {
-        if (!temMeta) { setVistaMeta(false); return; }
-        const id = setInterval(() => setVistaMeta(v => !v), ALTERNA_MS);
-        return () => clearInterval(id);
-    }, [temMeta]);
+        if (!entradaMeta) return;
+        const t = setTimeout(() => setEntradaMeta(null), FLASH_META_MS);
+        return () => clearTimeout(t);
+    }, [entradaMeta]);
 
     // Toca o arquivo de caixa registradora (se já decodificado e o som ligado).
     const tocarSom = useCallback(() => {
@@ -221,6 +223,8 @@ const PainelTV: React.FC = () => {
             const d = (baseDelta != null && prevTotal != null) ? baseDelta - prevTotal : null;
             setDelta(d != null && d > 0 ? d : null);
             setAnimar(true);
+            // Mesmo gatilho, mesmo som — vale com a TV no mês ou na meta.
+            setEntradaMeta({ valor: d != null && d > 0 ? d : null, chave: Date.now() });
             tocarSom();
         }
     }, [dados, tocarSom]);
@@ -345,10 +349,14 @@ const PainelTV: React.FC = () => {
                             {i % 2 === 0 ? '💵' : '💰'}
                         </span>
                     ))}
-                    <div className="absolute left-1/2 top-[30%] -translate-x-1/2 text-emerald-300 font-bold whitespace-nowrap drop-shadow-[0_0_25px_rgba(52,211,153,0.6)]"
-                        style={{ fontSize: 'clamp(2rem, 6vw, 5rem)', animation: 'tv-badge 2.4s ease-out forwards' }}>
-                        {delta != null ? `+ R$ ${formatCur(delta)}` : 'Novo CTe! 💰'}
-                    </div>
+                    {/* Com a meta no ar, o "+R$" aparece DENTRO do painel da meta, colado
+                        no "quanto falta" — aqui ficaria em cima dele. A chuva de notas fica. */}
+                    {!mostrarMeta && (
+                        <div className="absolute left-1/2 top-[30%] -translate-x-1/2 text-emerald-300 font-bold whitespace-nowrap drop-shadow-[0_0_25px_rgba(52,211,153,0.6)]"
+                            style={{ fontSize: 'clamp(2rem, 6vw, 5rem)', animation: 'tv-badge 2.4s ease-out forwards' }}>
+                            {delta != null ? `+ R$ ${formatCur(delta)}` : 'Novo CTe! 💰'}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -377,8 +385,8 @@ const PainelTV: React.FC = () => {
                 <p className="text-3xl font-medium text-white/60 animate-pulse">Carregando…</p>
             ) : (
                 <>
-                    {vistaMeta && dados.meta ? (
-                        <PainelMetaAnual meta={dados.meta} variante="tv" />
+                    {dados.meta ? (
+                        <PainelMetaAnual meta={dados.meta} variante="tv" entrada={entradaMeta} />
                     ) : (
                     <>
                     <p className="text-xl md:text-2xl font-medium uppercase tracking-[0.2em] text-white/60 mb-4">Faturamento do mês</p>
@@ -486,16 +494,6 @@ const PainelTV: React.FC = () => {
                         );
                     })()}
                     </>
-                    )}
-
-                    {/* Qual das duas telas está no ar — pontinhos discretos no topo. */}
-                    {temMeta && (
-                        <div className="absolute top-6 right-8 flex items-center gap-2 text-white/40 text-sm md:text-base font-medium">
-                            <span className={!vistaMeta ? 'text-white/80' : undefined}>Mês</span>
-                            <span className={`w-2 h-2 rounded-full ${!vistaMeta ? 'bg-emerald-300' : 'bg-white/25'}`} />
-                            <span className={`w-2 h-2 rounded-full ${vistaMeta ? 'bg-amber-300' : 'bg-white/25'}`} />
-                            <span className={vistaMeta ? 'text-white/80' : undefined}>Meta</span>
-                        </div>
                     )}
 
                     {/* ------------------------------------------------------------------
