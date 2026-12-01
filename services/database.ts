@@ -1,6 +1,7 @@
 
 import { supabase } from './supabase';
 import { FreightCalculation, Customer, FederalTaxes, User, ANTTCoefficients } from '../types';
+import type { DiaFaturamento } from '../utils/faturamentoHistorico';
 
 // =================== PROFILES (Supabase Auth) ===================
 // Perfil único do usuário autenticado (papel + nome), lido após o login via Auth.
@@ -930,6 +931,62 @@ export const upsertAjusteManual = async (
         return { success: false, error: error.message };
     }
     return { success: true };
+};
+
+// =================== HISTÓRICO DE FATURAMENTO POR MÊS ===================
+// Só Supabase: a série diária que o cron grava (faturamento_diario) e todos os
+// ajustes de NFS. Nenhuma chamada ao TMS. As contas ficam em utils/faturamentoHistorico.
+
+export interface FaturamentoHistorico {
+    dias: DiaFaturamento[];
+    /** 'YYYY-MM' -> valor da NFS fora do TMS. Mês sem linha não aparece (= zero). */
+    ajustes: Record<string, number>;
+}
+
+const PAGINA_DIARIO = 1000; // teto padrão do PostgREST por resposta
+
+/**
+ * Lê a série diária. `desde` ('YYYY-MM-DD') limita a leitura, usado para
+ * refrescar só o mês corrente quando o cron grava. Paginado: um ano de série são
+ * ~365 linhas, e o teto de 1000 por resposta cortaria o histórico calado em 3 anos.
+ */
+export const getFaturamentoDiario = async (desde?: string): Promise<DiaFaturamento[]> => {
+    const dias: DiaFaturamento[] = [];
+    for (let de = 0; ; de += PAGINA_DIARIO) {
+        let q = supabase.from('faturamento_diario').select('dia, valor, ctes').order('dia', { ascending: true });
+        if (desde) q = q.gte('dia', desde);
+        const { data, error } = await q.range(de, de + PAGINA_DIARIO - 1);
+        if (error) throw new Error(error.message);
+        for (const r of data || []) {
+            const valor = Number(r.valor), ctes = Number(r.ctes);
+            dias.push({ dia: String(r.dia), valor: Number.isFinite(valor) ? valor : 0, ctes: Number.isFinite(ctes) ? ctes : 0 });
+        }
+        if (!data || data.length < PAGINA_DIARIO) return dias;
+    }
+};
+
+/**
+ * Histórico completo. Diferente de getAjusteManual, aqui falha devolve null: a
+ * tela precisa saber que NÃO tem histórico (e mostrar só o mês corrente, como
+ * sempre foi), em vez de desenhar meses zerados como se fossem verdade.
+ */
+export const getFaturamentoHistorico = async (): Promise<FaturamentoHistorico | null> => {
+    try {
+        const [dias, aj] = await Promise.all([
+            getFaturamentoDiario(),
+            supabase.from('faturamento_ajuste_manual').select('mes, valor'),
+        ]);
+        if (aj.error) throw new Error(aj.error.message);
+        const ajustes: Record<string, number> = {};
+        for (const r of aj.data || []) {
+            const valor = Number(r.valor);
+            if (Number.isFinite(valor) && valor !== 0) ajustes[String(r.mes)] = valor;
+        }
+        return { dias, ajustes };
+    } catch (e) {
+        console.warn('getFaturamentoHistorico falhou:', (e as Error).message);
+        return null;
+    }
 };
 
 // =================== ENTRADA POR E-MAIL (etapa 1a, modo seco) ===================

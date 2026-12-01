@@ -106,6 +106,8 @@ import { buildQuoteChanges, registrarAlteracao, getAlteracoes, AlteracaoCotacao 
 import { createPipefyCard } from './services/pipefy';
 import { PipefyAutocomplete } from './components/PipefyAutocomplete';
 import { PipefyBoard } from './components/PipefyBoard';
+import { FaturamentoHistorico as FaturamentoHistoricoCorpo, SeletorMes } from './components/FaturamentoHistorico';
+import { resumirMeses, calcularRitmo, diaCorrenteBRT, nomeMes } from './utils/faturamentoHistorico';
 import { RouteMap, MapErrorBoundary } from './components/RouteMap';
 import { getIcmsRate, getUF, getStandardIcmsRules } from './utils/icms';
 import {
@@ -131,6 +133,7 @@ import {
     getFaturamentoCache,
     getAjusteManual, upsertAjusteManual, mesCorrenteBRT, type AjusteManual,
     FaturamentoCache,
+    getFaturamentoHistorico, getFaturamentoDiario, type FaturamentoHistorico,
     getPainelTvToken,
     getSystemConfig,
     updateSystemConfig,
@@ -251,6 +254,12 @@ const App: React.FC = () => {
     const [ajuste, setAjuste] = useState<AjusteManual | null>(null);
     const [ajusteRascunho, setAjusteRascunho] = useState<string>('');   // o que está digitado no campo
     const [salvandoAjuste, setSalvandoAjuste] = useState(false);
+    // Histórico por mês (só Supabase). null = não leu ou falhou -> o bloco fica só
+    // com o mês corrente, exatamente como era antes do histórico existir.
+    const [historicoFat, setHistoricoFat] = useState<FaturamentoHistorico | null>(null);
+    // Mês escolhido no bloco de faturamento. `ajuste` acima é sempre o DESTE mês.
+    const [mesFat, setMesFat] = useState<string>(() => mesCorrenteBRT());
+    const mesFatRef = useRef(mesFat);   // descarta leitura de ajuste de um mês que já foi trocado
     const [painelTvToken, setPainelTvToken] = useState<string | null>(null);
     const [customers, setCustomers] = useState<Customer[]>([]);
     const [fedTaxes, setFedTaxes] = useState<FederalTaxes>({ pis: 0.65, cofins: 3.0, csll: 1.08, irpj: 1.2, insurancePolicyRate: 0.035 });
@@ -588,6 +597,8 @@ const App: React.FC = () => {
             const aj = await getAjusteManual(mesCorrenteBRT());
             setAjuste(aj);
             setAjusteRascunho(aj.valor ? maskCurrency(aj.valor) : '');
+            // Nunca lança: falha vira null e o bloco segue só com o mês corrente.
+            setHistoricoFat(await getFaturamentoHistorico());
             setPainelTvToken(await getPainelTvToken());
             const configData = await getSystemConfig();
             if (configData) {
@@ -658,6 +669,15 @@ const App: React.FC = () => {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'faturamento_cache' }, () => {
                 console.log('Real-Time Update: faturamento_cache');
                 getFaturamentoCache().then(setFaturamento);
+                // O cron acabou de gravar: refresca só o mês corrente da série diária
+                // (os meses fechados o cron não toca). Falha aqui só deixa as barras velhas.
+                const inicioMes = `${mesCorrenteBRT()}-01`;
+                getFaturamentoDiario(inicioMes)
+                    .then(novos => setHistoricoFat(h => h && {
+                        ...h,
+                        dias: [...h.dias.filter(d => d.dia < inicioMes), ...novos],
+                    }))
+                    .catch(e => console.warn('refresh do mês corrente falhou:', (e as Error).message));
             })
             .subscribe((status) => {
                 console.log('Supabase Realtime Status:', status);
@@ -710,18 +730,62 @@ const App: React.FC = () => {
      */
     const salvarAjusteManual = async () => {
         if (!ehMaster || salvandoAjuste) return;
-        const mes = mesCorrenteBRT();
+        // O mês ESCOLHIDO no seletor, não só o corrente: o master corrige mês passado
+        // por aqui. A RLS (fam_insert/fam_update com is_master) já cobre qualquer mês.
+        const mes = mesFat;
         const valor = num(ajusteRascunho);
         setSalvandoAjuste(true);
         try {
             const r = await upsertAjusteManual(mes, valor, currentUser?.name);
             if (!r.success) { showFeedback(`Não consegui salvar o ajuste: ${r.error}`, 'error'); return; }
-            setAjuste(await getAjusteManual(mes));
-            showFeedback(valor ? 'Ajuste do mês salvo.' : 'Ajuste do mês zerado.');
+            const salvo = await getAjusteManual(mes);
+            if (mesFatRef.current === mes) setAjuste(salvo);
+            // A tabela mensal lê o mapa do histórico: atualiza aqui para ela bater na hora.
+            setHistoricoFat(h => {
+                if (!h) return h;
+                const ajustes = { ...h.ajustes };
+                if (salvo.valor) ajustes[mes] = salvo.valor; else delete ajustes[mes];
+                return { ...h, ajustes };
+            });
+            const qual = mes === mesCorrenteBRT() ? 'do mês' : `de ${nomeMes(mes)}`;
+            showFeedback(valor ? `Ajuste ${qual} salvo.` : `Ajuste ${qual} zerado.`);
         } finally {
             setSalvandoAjuste(false);
         }
     };
+
+    /** Troca o mês do bloco de faturamento e carrega o ajuste (NFS) daquele mês. */
+    const selecionarMesFat = async (mes: string) => {
+        mesFatRef.current = mes;
+        setMesFat(mes);
+        // Valor provisório vindo do histórico, para o número não piscar; o
+        // getAjusteManual traz o "por quem" e é a palavra final.
+        const provisorio = historicoFat?.ajustes[mes] ?? 0;
+        setAjuste({ mes, valor: provisorio, atualizadoPor: null, atualizadoEm: null });
+        setAjusteRascunho(provisorio ? maskCurrency(provisorio) : '');
+        const aj = await getAjusteManual(mes);
+        if (mesFatRef.current !== mes) return;   // o usuário já trocou de mês de novo
+        setAjuste(aj);
+        setAjusteRascunho(aj.valor ? maskCurrency(aj.valor) : '');
+    };
+
+    // Derivados do histórico. Tudo puro (utils/faturamentoHistorico) e testado.
+    const mesAtualFat = mesCorrenteBRT();
+    const hojeFat = diaCorrenteBRT();
+    const resumosFat = useMemo(
+        () => historicoFat
+            ? resumirMeses(historicoFat.dias, historicoFat.ajustes, mesAtualFat,
+                faturamento ? { total: faturamento.total, ctes: faturamento.ctes } : null)
+            : [],
+        [historicoFat, mesAtualFat, faturamento],
+    );
+    const ritmoFat = useMemo(
+        () => (historicoFat ? calcularRitmo(mesAtualFat, hojeFat, historicoFat.dias) : null),
+        [historicoFat, mesAtualFat, hojeFat],
+    );
+    // Mês passado só existe na tela quando o histórico leu. Sem ele, é o bloco de sempre.
+    const mesPassadoFat = !!historicoFat && mesFat !== mesAtualFat;
+    const resumoSelFat = resumosFat.find(r => r.mes === mesFat) ?? null;
 
     const maskCurrency = (val: string | number) => {
         let value = typeof val === 'number' ? val.toFixed(2) : val;
@@ -3137,10 +3201,41 @@ Disponibilidade: ${disponibilidade}`;
                                 pelo master e some sozinho na virada do mês: a chave é 'YYYY-MM' e
                                 mês novo simplesmente não tem linha.
                                 O número GRANDE é o total. A composição só aparece quando há ajuste
-                                — sem ele, o quadro fica igual ao que sempre foi. */}
-                            <div className="bg-gradient-to-br from-emerald-600 to-emerald-700 text-white p-6 rounded-2xl shadow-sm flex items-center justify-between gap-4">
+                                — sem ele, o quadro fica igual ao que sempre foi.
+                                HISTÓRICO: com o histórico lido, o cabeçalho ganha um seletor de mês e
+                                o corpo branco abaixo (gráfico do mês + tabela mensal). Mês corrente =
+                                faturamento_cache, como sempre; mês passado = soma da série diária +
+                                ajuste daquele mês. Histórico falhou -> sem seletor nem corpo. */}
+                            <div className="rounded-2xl shadow-sm overflow-hidden border border-emerald-700/20 bg-white">
+                            <div className="bg-gradient-to-br from-emerald-600 to-emerald-700 text-white p-6 flex items-center justify-between gap-4">
                                 <div>
-                                    <p className="text-[11px] font-medium uppercase tracking-wider text-white/70 flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5" /> Faturamento do mês</p>
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <p className="text-[11px] font-medium uppercase tracking-wider text-white/70 flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5" /> Faturamento do mês</p>
+                                        {historicoFat && (
+                                            <SeletorMes
+                                                meses={resumosFat.map(r => r.mes)}
+                                                mes={mesFat}
+                                                mesAtual={mesAtualFat}
+                                                onChange={selecionarMesFat}
+                                            />
+                                        )}
+                                    </div>
+                                    {mesPassadoFat ? (
+                                        <>
+                                            <p className="text-4xl font-semibold mt-1 leading-none">
+                                                {resumoSelFat && !resumoSelFat.semDado ? `R$ ${formatCur(resumoSelFat.tms + (ajuste?.valor || 0))}` : '—'}
+                                            </p>
+                                            {resumoSelFat && !resumoSelFat.semDado && !!ajuste?.valor && (
+                                                <p className="text-[11px] font-medium text-white/60 mt-1">
+                                                    TMS R$ {formatCur(resumoSelFat.tms)} + NFS R$ {formatCur(ajuste.valor)}
+                                                </p>
+                                            )}
+                                            <p className="text-[11px] font-medium text-white/70 mt-1.5">
+                                                {resumoSelFat && !resumoSelFat.semDado ? `${resumoSelFat.ctes} CTes emitidos em ${nomeMes(mesFat)}` : `sem registro em ${nomeMes(mesFat)}`}
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <>
                                     <p className="text-4xl font-semibold mt-1 leading-none">
                                         {faturamento?.total != null
                                             ? `R$ ${formatCur(faturamento.total + (ajuste?.valor || 0))}`
@@ -3153,6 +3248,8 @@ Disponibilidade: ${disponibilidade}`;
                                         </p>
                                     )}
                                     <p className="text-[11px] font-medium text-white/70 mt-1.5">{faturamento?.ctes != null ? `${faturamento.ctes} CTes emitidos no mês` : 'aguardando primeira leitura'}</p>
+                                        </>
+                                    )}
                                     {/* Campo do ajuste: SÓ MASTER. A RLS é quem garante de verdade;
                                         esconder aqui é conveniência, não segurança. */}
                                     {ehMaster && (
@@ -3184,6 +3281,17 @@ Disponibilidade: ${disponibilidade}`;
                                         </div>
                                     )}
                                 </div>
+                                {mesPassadoFat ? (
+                                    <div className="text-right shrink-0">
+                                        <p className="text-[10px] font-medium text-white/60 uppercase tracking-wider">Mês fechado</p>
+                                        <p className="text-sm font-medium mt-0.5">
+                                            {resumoSelFat ? `${resumoSelFat.diasGravados} dias gravados` : '—'}
+                                        </p>
+                                        <button type="button" onClick={() => selecionarMesFat(mesAtualFat)} className="text-[10px] font-medium text-white/70 hover:text-white underline underline-offset-2 mt-0.5">
+                                            voltar ao mês atual
+                                        </button>
+                                    </div>
+                                ) : (
                                 <div className="text-right shrink-0">
                                     {faturamento?.status === 'erro' && (
                                         <p className="text-[10px] font-medium text-amber-200 mb-1 flex items-center justify-end gap-1"><AlertTriangle className="w-3 h-3" /> falha na última leitura</p>
@@ -3199,6 +3307,19 @@ Disponibilidade: ${disponibilidade}`;
                                     </p>
                                     <p className="text-[10px] font-medium text-white/50 mt-0.5">{faturamento?.atualizadoEm ? new Date(faturamento.atualizadoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : ''}</p>
                                 </div>
+                                )}
+                            </div>
+                            {historicoFat && (
+                                <FaturamentoHistoricoCorpo
+                                    mes={mesFat}
+                                    mesAtual={mesAtualFat}
+                                    hoje={hojeFat}
+                                    dias={historicoFat.dias}
+                                    resumos={resumosFat}
+                                    ritmo={ritmoFat}
+                                    onSelecionarMes={selecionarMesFat}
+                                />
+                            )}
                             </div>
 
                             {/* ===== Painel do Dia & Insights (determinístico; mesma fonte do relatório) ===== */}
