@@ -164,6 +164,44 @@ const normalizarSemana = (bruto: unknown): DiaSemana[] | null => {
 const SONS_URL = ['/som-faturamento-1.mp3', '/som-faturamento-2.mp3'] as const;
 const SOM_RESERVA_URL = '/coin.mp3';
 
+// ---------------------------------------------------------------------------
+// MEMÓRIA DA ÚLTIMA LEITURA (localStorage da TV)
+//
+// A detecção de CT-e novo compara a leitura atual com a anterior. Sem memória,
+// um F5 ou reinício zera a anterior e o CT-e que entrou nessa janela passava
+// CALADO — foi o que aconteceu em 01/12 com o de R$ 4.802. Guardando a última
+// contagem, a primeira leitura depois de recarregar ainda percebe a subida.
+//
+// SÓ VALE NO MESMO DIA (BRT): a TV ligada de manhã não "comemora" de uma vez
+// tudo o que entrou desde a véspera. Falha de storage (modo anônimo, bloqueio)
+// = comportamento antigo, sem erro.
+// ---------------------------------------------------------------------------
+const CHAVE_ULTIMA_LEITURA = 'painelTv:ultimaLeitura';
+
+const diaBRT = (): string =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
+        .format(new Date());
+
+const lerUltimaLeitura = (): { ctes: number; total: number | null } | null => {
+    try {
+        const bruto = localStorage.getItem(CHAVE_ULTIMA_LEITURA);
+        if (!bruto) return null;
+        const v: unknown = JSON.parse(bruto);
+        if (!v || typeof v !== 'object') return null;
+        const { dia, ctes, total } = v as { dia?: unknown; ctes?: unknown; total?: unknown };
+        if (dia !== diaBRT() || typeof ctes !== 'number' || !Number.isFinite(ctes)) return null;
+        return { ctes, total: typeof total === 'number' && Number.isFinite(total) ? total : null };
+    } catch {
+        return null;
+    }
+};
+
+const gravarUltimaLeitura = (ctes: number, total: number | null) => {
+    try {
+        localStorage.setItem(CHAVE_ULTIMA_LEITURA, JSON.stringify({ dia: diaBRT(), ctes, total }));
+    } catch { /* sem storage: segue sem memória */ }
+};
+
 const PainelTV: React.FC = () => {
     const token = new URLSearchParams(window.location.search).get('k') || '';
     const [dados, setDados] = useState<Dados | null>(null);
@@ -171,10 +209,11 @@ const PainelTV: React.FC = () => {
     const [tick, setTick] = useState(0); // força recalcular o "há X min"
     const [ultimaLeitura, setUltimaLeitura] = useState<Date | null>(null); // prova de vida: quando a TV releu
 
-    // --- Som de "novo CTe" (arquivo real tocado via AudioContext) ---
+    // --- Som de "novo CTe" ---
+    // O AudioContext aqui NÃO toca nada: é só a sonda de permissão (o estado dele
+    // diz se o navegador já liberou áudio para a página). Quem toca é um <audio>
+    // novo a cada CT-e — ver tocarSom.
     const audioCtxRef = useRef<AudioContext | null>(null);
-    const sonsRef = useRef<Array<AudioBuffer | null>>(SONS_URL.map(() => null)); // decodificados, na ordem de SONS_URL
-    const somReservaRef = useRef<AudioBuffer | null>(null);                     // /coin.mp3
     const proximoSomRef = useRef(0);                                            // qual dos SONS toca no próximo CT-e
     const somLigadoRef = useRef(true);
     const prevCtesRef = useRef<number | null>(null);  // ctes da leitura anterior (detecção)
@@ -223,30 +262,41 @@ const PainelTV: React.FC = () => {
         return () => clearTimeout(t);
     }, [entradaMeta]);
 
-    // Toca o próximo som da alternância (se liberado e ligado). Começa pelo da
-    // vez; se ele não carregou, tenta os outros na ordem; sem nenhum, a reserva.
-    // A vez só avança quando um dos sons alternados toca de fato.
+    // Toca o próximo som da alternância, num <audio> NOVO a cada vez.
+    //
+    // POR QUE NÃO MAIS AudioContext: o contexto é criado uma vez, quando a página
+    // abre, e fica preso à saída de áudio daquele momento. A TV da parede passa a
+    // noite desligada; a saída (HDMI) some e volta, e o contexto seguia "running",
+    // mostrando "Som: on", tocando para lugar nenhum. Em 02/12 o aparelho tocava
+    // o mp3 numa aba nova e o painel ficava mudo. Um <audio> criado na hora usa a
+    // saída que estiver ativa AGORA — o mesmo caminho da aba que funcionou.
+    //
+    // Ordem: o som da vez, o outro, e por fim a reserva (coin.mp3) se os arquivos
+    // falharem. Navegador bloqueando (NotAllowedError) não adianta insistir:
+    // marca bloqueado e o canto pede um toque.
     const tocarSom = useCallback(() => {
-        const ctx = audioCtxRef.current;
-        if (!ctx || !somLigadoRef.current || ctx.state !== 'running') return;
-        const sons = sonsRef.current;
-        let buf: AudioBuffer | null = null;
-        for (let k = 0; k < sons.length && !buf; k++) {
-            const i = (proximoSomRef.current + k) % sons.length;
-            if (sons[i]) { buf = sons[i]; proximoSomRef.current = (i + 1) % sons.length; }
-        }
-        buf = buf ?? somReservaRef.current;
-        if (!buf) return;
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start();
+        if (!somLigadoRef.current) return;
+        const n = SONS_URL.length;
+        const ordem: string[] = [];
+        for (let k = 0; k < n; k++) ordem.push(SONS_URL[(proximoSomRef.current + k) % n]);
+        ordem.push(SOM_RESERVA_URL);
+        proximoSomRef.current = (proximoSomRef.current + 1) % n;
+        const tentar = (k: number): void => {
+            if (k >= ordem.length) return;
+            new Audio(ordem[k]).play()
+                .then(() => setSomBloqueado(false))
+                .catch((e: unknown) => {
+                    if (e instanceof DOMException && e.name === 'NotAllowedError') { setSomBloqueado(true); return; }
+                    console.warn(`[PainelTV] som falhou (${ordem[k]}):`, e instanceof Error ? e.message : String(e));
+                    tentar(k + 1);
+                });
+        };
+        tentar(0);
     }, []);
 
-    // Prepara o som AO ABRIR, sem esperar botão: cria o AudioContext, baixa e
-    // decodifica os sons (decodificar funciona mesmo com o contexto suspenso) e
-    // tenta liberar. Se o navegador segurar, QUALQUER toque ou tecla na página
-    // libera — não precisa achar botão nenhum.
+    // Ao abrir: a sonda de permissão (AudioContext) e o cache dos arquivos. Se o
+    // navegador segurar o áudio, QUALQUER toque ou tecla na página libera — não
+    // precisa achar botão nenhum.
     useEffect(() => {
         const AC = window.AudioContext
             ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -259,15 +309,10 @@ const PainelTV: React.FC = () => {
         // Sem gesto, o Chrome deixa esta promessa pendente (não rejeita): ela
         // resolve sozinha se a página tiver permissão de som.
         ctx.resume().catch(() => { /* sem permissão ainda: espera o gesto */ });
-        // Cada arquivo isolado: um que falhe (404, formato) não impede os outros.
-        const carregar = (url: string, guardar: (b: AudioBuffer) => void) =>
-            fetch(url)
-                .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
-                .then(a => ctx.decodeAudioData(a))
-                .then(guardar)
-                .catch(e => console.warn(`[PainelTV] som indisponível (${url}):`, (e as Error).message));
-        SONS_URL.forEach((url, i) => { carregar(url, b => { sonsRef.current[i] = b; }); });
-        carregar(SOM_RESERVA_URL, b => { somReservaRef.current = b; });
+        // Aquece o cache do navegador: o primeiro CT-e não espera o download.
+        [...SONS_URL, SOM_RESERVA_URL].forEach(url => {
+            fetch(url).catch(e => console.warn(`[PainelTV] som indisponível (${url}):`, (e as Error).message));
+        });
         const liberar = () => { if (ctx.state !== 'running') ctx.resume().catch(() => { /* idem */ }); };
         const eventos = ['pointerdown', 'keydown', 'touchstart'] as const;
         eventos.forEach(e => window.addEventListener(e, liberar));
@@ -290,6 +335,11 @@ const PainelTV: React.FC = () => {
         if (!dados) return;
         const novaMeta = dados.meta ?? null;
         if (dados.ctes == null) { setMetaExibida(novaMeta); return; }
+        // Primeira leitura desta página: a anterior vem da memória do dia (se houver).
+        if (prevCtesRef.current == null) {
+            const memoria = lerUltimaLeitura();
+            if (memoria) { prevCtesRef.current = memoria.ctes; prevTotalRef.current = memoria.total; }
+        }
         const prevCtes = prevCtesRef.current;
         const prevTotal = prevTotalRef.current;
         // Acompanha a parte do TMS, não o total: senão, digitar o ajuste manual
@@ -298,6 +348,7 @@ const PainelTV: React.FC = () => {
         const baseDelta = dados.totalTms ?? dados.total;
         prevCtesRef.current = dados.ctes;
         prevTotalRef.current = baseDelta;
+        gravarUltimaLeitura(dados.ctes, baseDelta ?? null);
         const entrou = prevCtes != null && dados.ctes > prevCtes;
         if (!entrou) { setMetaExibida(novaMeta); return; }
 
