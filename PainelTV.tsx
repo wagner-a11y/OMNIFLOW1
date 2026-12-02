@@ -155,9 +155,14 @@ const normalizarSemana = (bruto: unknown): DiaSemana[] | null => {
     return dias.every(d => d.dia.length >= 10) ? dias : null;
 };
 
-// Som de caixa registradora (arquivo real do Pixabay, royalty-free) servido em
-// /coin.mp3 (pasta public). Carregado e tocado pelo AudioContext.
-const SOM_URL = '/coin.mp3';
+// Sons do CT-e novo: dois áudios gravados pelo time (WhatsApp, tratados: sem
+// silêncio nas pontas e com volume igualado), tocados ALTERNADOS — um CT-e toca
+// o 1, o seguinte o 2, e assim por diante. Ficam em public/.
+// Se um não carregar, toca o outro; se nenhum carregar, cai no /coin.mp3 (caixa
+// registradora do Pixabay, royalty-free), o som de antes. Painel mudo só se nem
+// a reserva vier.
+const SONS_URL = ['/som-faturamento-1.mp3', '/som-faturamento-2.mp3'] as const;
+const SOM_RESERVA_URL = '/coin.mp3';
 
 const PainelTV: React.FC = () => {
     const token = new URLSearchParams(window.location.search).get('k') || '';
@@ -168,7 +173,9 @@ const PainelTV: React.FC = () => {
 
     // --- Som de "novo CTe" (arquivo real tocado via AudioContext) ---
     const audioCtxRef = useRef<AudioContext | null>(null);
-    const audioBufferRef = useRef<AudioBuffer | null>(null); // /coin.mp3 decodificado
+    const sonsRef = useRef<Array<AudioBuffer | null>>(SONS_URL.map(() => null)); // decodificados, na ordem de SONS_URL
+    const somReservaRef = useRef<AudioBuffer | null>(null);                     // /coin.mp3
+    const proximoSomRef = useRef(0);                                            // qual dos SONS toca no próximo CT-e
     const somLigadoRef = useRef(true);
     const prevCtesRef = useRef<number | null>(null);  // ctes da leitura anterior (detecção)
     const prevTotalRef = useRef<number | null>(null); // total anterior (p/ calcular o +R$)
@@ -216,11 +223,20 @@ const PainelTV: React.FC = () => {
         return () => clearTimeout(t);
     }, [entradaMeta]);
 
-    // Toca o arquivo de caixa registradora (se já decodificado, liberado e ligado).
+    // Toca o próximo som da alternância (se liberado e ligado). Começa pelo da
+    // vez; se ele não carregou, tenta os outros na ordem; sem nenhum, a reserva.
+    // A vez só avança quando um dos sons alternados toca de fato.
     const tocarSom = useCallback(() => {
         const ctx = audioCtxRef.current;
-        const buf = audioBufferRef.current;
-        if (!ctx || !buf || !somLigadoRef.current || ctx.state !== 'running') return;
+        if (!ctx || !somLigadoRef.current || ctx.state !== 'running') return;
+        const sons = sonsRef.current;
+        let buf: AudioBuffer | null = null;
+        for (let k = 0; k < sons.length && !buf; k++) {
+            const i = (proximoSomRef.current + k) % sons.length;
+            if (sons[i]) { buf = sons[i]; proximoSomRef.current = (i + 1) % sons.length; }
+        }
+        buf = buf ?? somReservaRef.current;
+        if (!buf) return;
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.connect(ctx.destination);
@@ -228,9 +244,9 @@ const PainelTV: React.FC = () => {
     }, []);
 
     // Prepara o som AO ABRIR, sem esperar botão: cria o AudioContext, baixa e
-    // decodifica o /coin.mp3 (decodificar funciona mesmo com o contexto
-    // suspenso) e tenta liberar. Se o navegador segurar, QUALQUER toque ou tecla
-    // na página libera — não precisa achar botão nenhum.
+    // decodifica os sons (decodificar funciona mesmo com o contexto suspenso) e
+    // tenta liberar. Se o navegador segurar, QUALQUER toque ou tecla na página
+    // libera — não precisa achar botão nenhum.
     useEffect(() => {
         const AC = window.AudioContext
             ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -243,11 +259,15 @@ const PainelTV: React.FC = () => {
         // Sem gesto, o Chrome deixa esta promessa pendente (não rejeita): ela
         // resolve sozinha se a página tiver permissão de som.
         ctx.resume().catch(() => { /* sem permissão ainda: espera o gesto */ });
-        fetch(SOM_URL)
-            .then(r => r.arrayBuffer())
-            .then(a => ctx.decodeAudioData(a))
-            .then(b => { audioBufferRef.current = b; })
-            .catch(() => { /* sem o arquivo: painel segue mudo, sem erro */ });
+        // Cada arquivo isolado: um que falhe (404, formato) não impede os outros.
+        const carregar = (url: string, guardar: (b: AudioBuffer) => void) =>
+            fetch(url)
+                .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+                .then(a => ctx.decodeAudioData(a))
+                .then(guardar)
+                .catch(e => console.warn(`[PainelTV] som indisponível (${url}):`, (e as Error).message));
+        SONS_URL.forEach((url, i) => { carregar(url, b => { sonsRef.current[i] = b; }); });
+        carregar(SOM_RESERVA_URL, b => { somReservaRef.current = b; });
         const liberar = () => { if (ctx.state !== 'running') ctx.resume().catch(() => { /* idem */ }); };
         const eventos = ['pointerdown', 'keydown', 'touchstart'] as const;
         eventos.forEach(e => window.addEventListener(e, liberar));
