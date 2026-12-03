@@ -164,6 +164,9 @@ const normalizarSemana = (bruto: unknown): DiaSemana[] | null => {
 const SONS_URL = ['/som-faturamento-1.mp3', '/som-faturamento-2.mp3'] as const;
 const SOM_RESERVA_URL = '/coin.mp3';
 
+/** O painel abre com som? false desde 03/12/2026. O botão do canto liga na hora. */
+const SOM_PADRAO_LIGADO = false;
+
 // ---------------------------------------------------------------------------
 // MEMÓRIA DA ÚLTIMA LEITURA (localStorage da TV)
 //
@@ -215,15 +218,18 @@ const PainelTV: React.FC = () => {
     // novo a cada CT-e — ver tocarSom.
     const audioCtxRef = useRef<AudioContext | null>(null);
     const proximoSomRef = useRef(0);                                            // qual dos SONS toca no próximo CT-e
-    const somLigadoRef = useRef(true);
+    const somLigadoRef = useRef(SOM_PADRAO_LIGADO);
     const prevCtesRef = useRef<number | null>(null);  // ctes da leitura anterior (detecção)
     const prevTotalRef = useRef<number | null>(null); // total anterior (p/ calcular o +R$)
-    // Som NASCE LIGADO; o botão do canto só serve para desligar. O que pode
-    // impedir o som é o navegador: a política de autoplay do Chrome segura o
-    // AudioContext até a primeira interação com a página. `somBloqueado` é esse
-    // estado — mostrado na tela, para ninguém achar que está ligado sem estar.
+    // Som NASCE DESLIGADO (desde 03/12/2026, a pedido: "já perdeu a graça"). A
+    // animação continua; o som volta clicando em "Som: off" no canto, e vale até
+    // o próximo F5. Os áudios e toda a lógica ficam: religar de vez é trocar
+    // SOM_PADRAO_LIGADO para true.
+    // Ligado, o que pode impedir o som é o navegador: a política de autoplay do
+    // Chrome segura o áudio até a primeira interação com a página. `somBloqueado`
+    // é esse estado — mostrado na tela, para ninguém achar que está ligado sem estar.
     const [somBloqueado, setSomBloqueado] = useState(true);
-    const [somLigado, setSomLigado] = useState(true);    // toggle on/off
+    const [somLigado, setSomLigado] = useState(SOM_PADRAO_LIGADO);    // toggle on/off
     const [animar, setAnimar] = useState(false);         // animação de "dinheiro entrando"
     const [delta, setDelta] = useState<number | null>(null); // quanto subiu (R$)
     useEffect(() => { somLigadoRef.current = somLigado; }, [somLigado]);
@@ -681,13 +687,14 @@ const PainelTV: React.FC = () => {
                 </>
             )}
 
-            {/* Canto inferior esquerdo: som. Nasce ON; o botão é para DESLIGAR.
-                Bloqueado pelo navegador: o toque que chega aqui já libera o áudio
-                (listener global), então este clique NÃO alterna — senão o primeiro
-                toque, feito para liberar, desligaria o som. */}
+            {/* Canto inferior esquerdo: som (nasce conforme SOM_PADRAO_LIGADO).
+                Ligado e bloqueado pelo navegador: o toque que chega aqui já libera o
+                áudio (listener global), então esse clique NÃO desliga — senão o
+                primeiro toque, feito para liberar, desligaria o som. LIGAR é sempre
+                permitido: o próprio clique é o gesto que libera. */}
             <div className="absolute bottom-6 left-8">
                 <button
-                    onClick={() => { if (!somBloqueado) setSomLigado(s => !s); }}
+                    onClick={() => { if (!(somLigado && somBloqueado)) setSomLigado(s => !s); }}
                     className={`flex items-center gap-2 text-base md:text-lg font-medium transition-colors ${somLigado && somBloqueado ? 'text-amber-200/80' : 'text-white/40 hover:text-white/80'}`}
                 >
                     <span className={`w-2.5 h-2.5 rounded-full ${!somLigado ? 'bg-white/30' : somBloqueado ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
