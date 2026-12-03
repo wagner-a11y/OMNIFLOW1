@@ -3,6 +3,7 @@ import { supabase } from './supabase';
 import { FreightCalculation, Customer, FederalTaxes, User, ANTTCoefficients } from '../types';
 import type { DiaFaturamento } from '../utils/faturamentoHistorico';
 import { lerMetaAnualConfig, type MetaAnualConfig } from '../supabase/functions/_shared/metaAnual';
+import { CREDITO_PRESUMIDO_PADRAO, normalizarCreditoPresumido } from '../utils/conferenciaGerencial';
 
 // =================== PROFILES (Supabase Auth) ===================
 // Perfil único do usuário autenticado (papel + nome), lido após o login via Auth.
@@ -337,6 +338,33 @@ export const updateMetaAnualConfig = async (cfg: MetaAnualConfig): Promise<{ suc
         .eq('id', 'default');
     if (error) {
         console.error('updateMetaAnualConfig:', error.message);
+        return { success: false, error: error.message };
+    }
+    return { success: true };
+};
+
+/**
+ * Conferência Gerencial: % de crédito presumido de ICMS. O App só chama para
+ * master. Coluna ausente (migration não rodou) ou erro → padrão 20.
+ */
+export const getCreditoPresumidoPercent = async (): Promise<number> => {
+    try {
+        const { data, error } = await supabase.from('system_config').select('*').eq('id', 'default').maybeSingle();
+        if (error || !data) return CREDITO_PRESUMIDO_PADRAO;
+        return normalizarCreditoPresumido((data as Record<string, unknown>).credito_presumido_icms_percent);
+    } catch {
+        return CREDITO_PRESUMIDO_PADRAO;
+    }
+};
+
+/** Só master (RLS sc_update). Grava SÓ a coluna do crédito presumido. */
+export const updateCreditoPresumidoPercent = async (percent: number): Promise<{ success: boolean; error?: string }> => {
+    const { error } = await supabase
+        .from('system_config')
+        .update({ credito_presumido_icms_percent: percent, updated_at: new Date().toISOString() })
+        .eq('id', 'default');
+    if (error) {
+        console.error('updateCreditoPresumidoPercent:', error.message);
         return { success: false, error: error.message };
     }
     return { success: true };

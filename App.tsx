@@ -7,6 +7,8 @@ import {
     Activity, AlertTriangle, ArrowDown, ArrowRight, Award, BarChart3, Calendar, Check, CheckCircle, ChevronDown, Clock, Copy as ClipboardCopy, CopyPlus, DollarSign, Download, Edit3, FileDown, FileText, Factory, Hash, History, IdCard, ImageIcon, Info, Key, Layers, Link2, Lock, LogOut, Map as MapIcon, Package, Percent, PieChart, Plus, PlusCircle, RotateCcw, Save, Scale, Search, Send, Settings, Sparkles, Target, ThumbsDown, ThumbsUp, Trash2, TrendingUp, Truck, Tv, Upload, UserCheck, Users, Wrench, X, Zap
 } from 'lucide-react';
 import { calcularCustosOcultos } from './utils/custosOcultos';
+import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO } from './utils/conferenciaGerencial';
+import ConferenciaGerencial from './components/ConferenciaGerencial';
 import { calcularPreco } from './utils/motorPreco';
 import { criarCoalescedor } from './utils/coalescer';
 import { BidHistorico } from './components/BidHistorico';
@@ -139,6 +141,7 @@ import {
     FaturamentoCache,
     getFaturamentoHistorico, getFaturamentoDiario, type FaturamentoHistorico,
     getMetaAnualConfig,
+    getCreditoPresumidoPercent, updateCreditoPresumidoPercent,
     getPainelTvToken,
     getSystemConfig,
     updateSystemConfig,
@@ -1871,6 +1874,77 @@ const App: React.FC = () => {
         comissaoPadrao: fedTaxes.commissionPercent,
     }), [calcData.finalFreight, calcData.bfEfetivo, calcData.realProfitAmount, paymentTermDays, commissionPercent, fedTaxes.anticipationRates, fedTaxes.commissionPercent]);
 
+    // Comissão já preenchida: cotação NOVA abre com o padrão das Configurações
+    // no campo (em vez de vazio). Cotação reaberta mantém o que foi gravado.
+    useEffect(() => {
+        if (!editingId) setCommissionPercent(prev => (prev === '' ? String(fedTaxes.commissionPercent ?? 0) : prev));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [fedTaxes.commissionPercent]);
+
+    // ===== CONFERÊNCIA GERENCIAL (SÓ MASTER) =====
+    // O % de crédito presumido só é buscado para master, e a conta só existe
+    // para master (null para operador): o bloco nem é montado para ele.
+    // Lê calcData/custosOcultos e nunca escreve neles — preço, PDF, Pipefy,
+    // Ramper e as margens Real/Líquida não enxergam este número.
+    const [creditoPresumidoPercent, setCreditoPresumidoPercent] = useState<number>(CREDITO_PRESUMIDO_PADRAO);
+    const [creditoPresumidoRascunho, setCreditoPresumidoRascunho] = useState<string>(String(CREDITO_PRESUMIDO_PADRAO));
+    useEffect(() => {
+        if (!ehMaster) return;
+        let vivo = true;
+        getCreditoPresumidoPercent().then(v => { if (vivo) { setCreditoPresumidoPercent(v); setCreditoPresumidoRascunho(String(v)); } });
+        return () => { vivo = false; };
+    }, [ehMaster]);
+    const conferenciaGerencial = useMemo(() => ehMaster ? calcularConferenciaGerencial({
+        receita: calcData.finalFreight,
+        icmsRS: calcData.icmsAmount,
+        lucroLiquidoRS: custosOcultos.lucroLiquido,
+        creditoPresumidoPercent,
+    }) : null, [ehMaster, calcData.finalFreight, calcData.icmsAmount, custosOcultos.lucroLiquido, creditoPresumidoPercent]);
+    const salvarCreditoPresumido = async () => {
+        if (!ehMaster) return;
+        const v = normalizarCreditoPresumido(creditoPresumidoRascunho.replace(',', '.'));
+        const r = await updateCreditoPresumidoPercent(v);
+        if (r.success) { setCreditoPresumidoPercent(v); setCreditoPresumidoRascunho(String(v)); showFeedback('Crédito presumido atualizado.'); }
+        else showFeedback('Não foi possível salvar o crédito presumido (a migration já rodou?).', 'error');
+    };
+
+    // Controles de prazo e comissão: o MESMO estado (paymentTermDays /
+    // commissionPercent) e a MESMA conta (custosOcultos), exibidos em dois
+    // lugares — no card principal do resultado e no bloco Custos Ocultos.
+    const controlePrazo = () => (
+        <>
+            <label className="text-[10px] font-medium text-[#6b7280] uppercase tracking-tighter block mb-1.5">Prazo de pagamento</label>
+            <div className="relative">
+                <select
+                    value={paymentTermDays}
+                    onChange={e => setPaymentTermDays(e.target.value)}
+                    className="w-full pl-3 pr-8 py-2.5 bg-[#f9fafb] border border-[#e5e7eb] rounded-lg text-sm font-normal text-[#111827] outline-none focus:border-[#1d6fb8] transition-colors appearance-none"
+                >
+                    <option value="">Não informado</option>
+                    {prazosDisponiveis.map(d => (
+                        <option key={d} value={String(d)}>
+                            {d === 0 ? 'À vista' : `${d} dias`} — {(fedTaxes.anticipationRates?.[String(d)] ?? 0).toFixed(2).replace('.', ',')}%
+                        </option>
+                    ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-[#6b7280] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+        </>
+    );
+    const controleComissao = () => (
+        <>
+            <label className="text-[10px] font-medium text-[#6b7280] uppercase tracking-tighter block mb-1.5">Comissão (%)</label>
+            <input
+                type="number"
+                step="0.01"
+                className="w-full p-2.5 bg-[#f9fafb] border border-[#e5e7eb] rounded-lg text-sm font-normal text-[#111827] outline-none focus:border-[#1d6fb8] transition-colors"
+                value={commissionPercent}
+                onChange={e => setCommissionPercent(e.target.value)}
+                placeholder={`Padrão: ${(fedTaxes.commissionPercent ?? 0).toFixed(2).replace('.', ',')}%`}
+            />
+        </>
+    );
+
     // Prazos oferecidos no select: as linhas da tabela configurável, em ordem.
     const prazosDisponiveis = useMemo(
         () => Object.keys(fedTaxes.anticipationRates || {})
@@ -2397,7 +2471,7 @@ const App: React.FC = () => {
         setModoTabelado(false); setValorFinalTabelado('0'); setTemIcmsTabelado(false);
         setEnviadoRamper(false);
         setIsTimerRunning(false); setElapsedSeconds(0); setOpenCostToClient(false);
-        setPaymentTermDays(''); setCommissionPercent('');   // custos ocultos: volta pro padrão (custo zero)
+        setPaymentTermDays(''); setCommissionPercent(String(fedTaxes.commissionPercent ?? 0));   // custos ocultos: prazo vazio, comissão já preenchida com o padrão
     };
 
     // Itens da composição de custo cobrada do cliente (reusados na tela, na cópia e no PDF).
@@ -4273,36 +4347,13 @@ Disponibilidade: ${disponibilidade}`;
                                             {/* Entradas: prazo (resolve a taxa na tabela) e comissão desta cotação */}
                                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
                                                 <div>
-                                                    <label className="text-[10px] font-medium text-[#6b7280] uppercase tracking-tighter block mb-1.5">Prazo de pagamento</label>
-                                                    <div className="relative">
-                                                        <select
-                                                            value={paymentTermDays}
-                                                            onChange={e => setPaymentTermDays(e.target.value)}
-                                                            className="w-full pl-3 pr-8 py-2.5 bg-[#f9fafb] border border-[#e5e7eb] rounded-lg text-sm font-normal text-[#111827] outline-none focus:border-[#1d6fb8] transition-colors appearance-none"
-                                                        >
-                                                            <option value="">Não informado</option>
-                                                            {prazosDisponiveis.map(d => (
-                                                                <option key={d} value={String(d)}>
-                                                                    {d === 0 ? 'À vista' : `${d} dias`} — {(fedTaxes.anticipationRates?.[String(d)] ?? 0).toFixed(2).replace('.', ',')}%
-                                                                </option>
-                                                            ))}
-                                                        </select>
-                                                        <ChevronDown className="w-3.5 h-3.5 text-[#6b7280] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                                    </div>
+                                                    {controlePrazo()}
                                                     {prazosDisponiveis.length === 0 && (
                                                         <p className="text-[9px] font-medium text-amber-600 mt-1.5 uppercase tracking-tight">Tabela de antecipação vazia — configure em Custos Ocultos.</p>
                                                     )}
                                                 </div>
                                                 <div>
-                                                    <label className="text-[10px] font-medium text-[#6b7280] uppercase tracking-tighter block mb-1.5">Comissão (%)</label>
-                                                    <input
-                                                        type="number"
-                                                        step="0.01"
-                                                        className="w-full p-2.5 bg-[#f9fafb] border border-[#e5e7eb] rounded-lg text-sm font-normal text-[#111827] outline-none focus:border-[#1d6fb8] transition-colors"
-                                                        value={commissionPercent}
-                                                        onChange={e => setCommissionPercent(e.target.value)}
-                                                        placeholder={`Padrão: ${(fedTaxes.commissionPercent ?? 0).toFixed(2).replace('.', ',')}%`}
-                                                    />
+                                                    {controleComissao()}
                                                 </div>
                                             </div>
 
@@ -4347,6 +4398,19 @@ Disponibilidade: ${disponibilidade}`;
                                                 )}
                                             </div>
                                         </div>
+
+                                        {/* CONFERÊNCIA GERENCIAL: só existe para master (conferenciaGerencial é
+                                            null para operador) — o componente nem é montado para ele. */}
+                                        {ehMaster && conferenciaGerencial && (
+                                            <ConferenciaGerencial
+                                                gerencial={conferenciaGerencial}
+                                                ocultos={custosOcultos}
+                                                icmsPercent={parseFloat(icmsPercent.replace(',', '.')) || 0}
+                                                icmsRS={calcData.icmsAmount}
+                                                inclusos={buildCompositionItems().map(i => ({ label: i.label, valor: i.value }))}
+                                                formatCur={formatCur}
+                                            />
+                                        )}
 
                                         <div className="mt-6 pt-5 border-t border-[#e5e7eb] flex flex-wrap items-center justify-between gap-4">
                                             <div className="px-4 py-2 bg-[#f9fafb] rounded-lg border border-[#e5e7eb]">
@@ -4467,11 +4531,14 @@ Disponibilidade: ${disponibilidade}`;
                                             </div>
                                             {/* Margem líquida (bruta − antecipação − comissão). Informativo
                                                 interno: a barra e o gate de margem continuam na BRUTA. */}
-                                            {custosOcultos.temCusto && (
-                                                <p className="text-[10px] font-normal text-[#6b7280] mt-2">
-                                                    Líquida: <span className={`font-medium ${custosOcultos.lucroLiquido > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{custosOcultos.margemLiquidaPercent.toFixed(1)}%</span>
-                                                </p>
-                                            )}
+                                            <p className="text-[10px] font-normal text-[#6b7280] mt-2">
+                                                Líquida: <span className={`font-medium ${custosOcultos.lucroLiquido > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{custosOcultos.margemLiquidaPercent.toFixed(1)}%</span>
+                                            </p>
+                                            {/* Prazo e comissão ao vivo: mesmo estado do bloco Custos Ocultos */}
+                                            <div className="grid grid-cols-2 gap-2 mt-3 text-left">
+                                                <div>{controlePrazo()}</div>
+                                                <div>{controleComissao()}</div>
+                                            </div>
                                         </div>
                                         <div className="text-center w-full">
                                             <p className="text-xs font-normal text-[#6b7280] mb-1">Frete Final</p>
@@ -5641,6 +5708,29 @@ Disponibilidade: ${disponibilidade}`;
                                                     <p className="text-[9px] font-medium text-[#6b7280] mt-2 uppercase tracking-tight">Incide sobre a receita total da cotação. Editável por cotação.</p>
                                                 </div>
                                             </div>
+
+                                            {/* Crédito presumido de ICMS: SÓ MASTER (Conferência Gerencial) */}
+                                            {ehMaster && (
+                                                <div>
+                                                    <h4 className="text-[10px] font-medium text-[#6b7280] uppercase tracking-widest mb-3">Crédito presumido de ICMS (só master)</h4>
+                                                    <div className="p-6 rounded-xl border bg-[#f9fafb] max-w-sm">
+                                                        <label className="text-[10px] font-medium text-[#6b7280] uppercase block mb-2">% do ICMS do frete</label>
+                                                        <div className="flex gap-2">
+                                                            <input
+                                                                type="number"
+                                                                step="0.01"
+                                                                min={0}
+                                                                max={100}
+                                                                className="w-full p-4 bg-white rounded-lg font-medium text-2xl text-[#111827]"
+                                                                value={creditoPresumidoRascunho}
+                                                                onChange={e => setCreditoPresumidoRascunho(e.target.value)}
+                                                            />
+                                                            <button onClick={salvarCreditoPresumido} className="px-4 rounded-lg bg-[#1d6fb8] text-white text-xs font-medium hover:bg-[#185f9e]">Salvar</button>
+                                                        </div>
+                                                        <p className="text-[9px] font-medium text-[#6b7280] mt-2 uppercase tracking-tight">Só a Conferência Gerencial usa. Não muda preço, PDF nem a margem do comercial.</p>
+                                                    </div>
+                                                </div>
+                                            )}
 
                                             {/* Tabela de antecipação: prazo (dias) -> taxa (%) */}
                                             <div>
