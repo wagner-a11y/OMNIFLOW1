@@ -1,7 +1,8 @@
 // Redeploy trigger: 2026-02-18 v2
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import jsPDF from 'jspdf';
+import GerarPropostaModal, { type OpcoesProposta } from './components/GerarPropostaModal';
+import { gerarPropostaPdf, type LogoProposta } from './services/propostaPdf';
 import {
     Activity, AlertTriangle, ArrowDown, ArrowRight, Award, BarChart3, Calendar, Check, CheckCircle, ChevronDown, Clock, Copy as ClipboardCopy, CopyPlus, DollarSign, Download, Edit3, FileDown, FileText, Factory, Hash, History, IdCard, ImageIcon, Info, Key, Layers, Link2, Lock, LogOut, Map as MapIcon, Package, Percent, PieChart, Plus, PlusCircle, RotateCcw, Save, Scale, Search, Send, Settings, Sparkles, Target, ThumbsDown, ThumbsUp, Trash2, TrendingUp, Truck, Tv, Upload, UserCheck, Users, Wrench, X, Zap
 } from 'lucide-react';
@@ -2630,225 +2631,55 @@ Disponibilidade: ${disponibilidade}`;
         }
     };
 
-    const generatePDF = async () => {
-        const doc = new jsPDF();
-        const primaryColor = "#1d6fb8"; // OmniCargo Blue
-        const grayColor = "#64748b";
+    // Proposta comercial: o clique em "PDF Comercial" abre a escolha de modalidade
+    // e telefone (GerarPropostaModal); o PDF sai de services/propostaPdf.ts.
+    const [propostaModalAberto, setPropostaModalAberto] = useState(false);
+    const [gerandoProposta, setGerandoProposta] = useState(false);
+    // Perfil não tem telefone: guarda o último digitado só enquanto o app está aberto.
+    const [telefonePropostaSessao, setTelefonePropostaSessao] = useState('');
 
+    const generatePDF = () => setPropostaModalAberto(true);
+
+    const gerarPropostaComercial = async (opcoes: OpcoesProposta) => {
+        setGerandoProposta(true);
+        setTelefonePropostaSessao(opcoes.telefone);
         showFeedback("Gerando PDF...");
-
-        // Helper to load image
-        const loadImage = (src: string): Promise<HTMLImageElement> => {
-            return new Promise((resolve, reject) => {
-                const img = new Image();
-                img.src = src;
-                img.onload = () => resolve(img);
-                img.onerror = reject;
-            });
-        };
-
+        const carregar = (src: string, formato: 'PNG' | 'JPEG'): Promise<LogoProposta | null> => new Promise(resolve => {
+            const img = new Image();
+            img.onload = () => resolve({ imagem: img, formato, largura: img.naturalWidth, altura: img.naturalHeight });
+            img.onerror = () => resolve(null);
+            img.src = src;
+        });
         try {
-            const [logoFull, logoIcon] = await Promise.all([
-                loadImage('/logo-full.png').catch(() => null),
-                loadImage('/logo-icon.jpg').catch(() => null)
-            ]);
-
-            // --- WATERMARK ---
-            if (logoIcon) {
-                // Set transparency
-                (doc as any).saveGraphicsState();
-                (doc as any).setGState(new (doc as any).GState({ opacity: 0.05 }));
-
-                const pageWidth = doc.internal.pageSize.width;
-                const pageHeight = doc.internal.pageSize.height;
-                const imgWidth = 120;
-                const imgHeight = 120;
-                const x = (pageWidth - imgWidth) / 2;
-                const y = (pageHeight - imgHeight) / 2;
-
-                doc.addImage(logoIcon, 'JPEG', x, y, imgWidth, imgHeight);
-                (doc as any).restoreGraphicsState();
-            }
-
-            // --- HEADER ---
-            if (logoFull) {
-                const logoRatio = logoFull.width / logoFull.height;
-                const logoW = 50;
-                const logoH = logoW / logoRatio;
-                doc.addImage(logoFull, 'PNG', 15, 10, logoW, logoH);
-            } else {
-                doc.setFontSize(22);
-                doc.setTextColor(primaryColor);
-                doc.setFont("helvetica", "bold");
-                doc.text("OmniCargo", 15, 20);
-            }
-
-            // Top Line
-            doc.setDrawColor(200, 200, 200);
-            doc.setLineWidth(0.5);
-            doc.line(15, 30, 195, 30);
-
-            // Orange accent line
-            doc.setDrawColor(243, 112, 33);
-            doc.setLineWidth(1);
-            doc.line(15, 30, 45, 30);
-
-
-            // --- INFO ---
-            const customerName = customers.find(c => c.id === selectedCustomerId)?.name || "Cliente não informado";
-            const todayStr = new Date().toLocaleDateString('pt-BR');
-            const quoteNum = editingId ? (history.find(h => h.id === editingId)?.proposalNumber || "N/A") : "NOVA";
-
-            doc.setFontSize(14);
-            doc.setTextColor(0, 0, 0);
-            doc.setFont("helvetica", "bold");
-            doc.text("PROPOSTA COMERCIAL", 15, 42);
-
-            doc.setFontSize(9);
-            doc.setFont("helvetica", "bold");
-            doc.text(`Para:`, 15, 52);
-            doc.setFont("helvetica", "normal");
-            doc.text(customerName, 25, 52);
-
-            doc.setFont("helvetica", "bold");
-            doc.text(`De:`, 15, 57);
-            doc.setFont("helvetica", "normal");
-            doc.text("Omnicargo Transportes", 25, 57);
-
-            doc.setFont("helvetica", "bold");
-            doc.text(`Data:`, 120, 52);
-            doc.setFont("helvetica", "normal");
-            doc.text(todayStr, 130, 52);
-
-            doc.setFont("helvetica", "bold");
-            doc.text(`Cotação:`, 120, 57);
-            doc.setFont("helvetica", "normal");
-            doc.text(quoteNum, 135, 57);
-
-            doc.text("A Omnicargo Transportes tem o prazer de apresentar esta proposta para a realização dos serviços de transporte conforme descrito abaixo.", 15, 68);
-
-            // --- SECTIONS (Compact Layout) ---
-            let currentY = 80;
-            const spacing = 5;
-            const indent = 20;
-
-            // 1. Objeto
-            doc.setFont("helvetica", "bold");
-            doc.text("1. Objeto da Proposta", 15, currentY); currentY += spacing + 1;
-            doc.setFont("helvetica", "normal");
-
-            doc.text(`•   Origem: ${origin || "A definir"}`, indent, currentY); currentY += spacing;
-            doc.text(`•   Destino: ${destination || "A definir"}`, indent, currentY); currentY += spacing;
-            doc.text(`•   Veículo: ${vehicleType}`, indent, currentY);
-            doc.text(`•   Mercadoria: ${merchandiseType || "Geral"}`, indent + 80, currentY); currentY += spacing;
-            doc.text(`•   Qtd: 01 viagem`, indent, currentY);
-            doc.text(`•   Prazo Coleta: ${disponibilidade}`, indent + 80, currentY); currentY += spacing + 3;
-
-            // 2. Valor
-            doc.setFont("helvetica", "bold");
-            doc.text("2. Valor do Serviço", 15, currentY); currentY += spacing + 1;
-            doc.setFont("helvetica", "normal");
-
-            const freightVal = calcData.finalFreight;
-            const formattedVal = freightVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-            doc.setFont("helvetica", "bold");
-            doc.text(`Valor Total: R$ ${formattedVal}`, indent, currentY); currentY += spacing;
-            doc.setFont("helvetica", "normal");
-            doc.setFontSize(8);
-            doc.text(`(CNPJ Recebedor: 51.653.821/0001-68)`, indent, currentY);
-            doc.setFontSize(9);
-            currentY += spacing + 3;
-
-            // 2.1 Composição aberta ao cliente (opcional)
-            if (openCostToClient) {
-                doc.setFont("helvetica", "bold");
-                doc.text("Composição do valor:", indent, currentY); currentY += spacing;
-                doc.setFont("helvetica", "normal");
-                doc.setFontSize(8);
-                buildCompositionLines().forEach(line => {
-                    doc.text(`-   ${line}`, indent + 2, currentY); currentY += spacing - 1;
-                });
-                doc.setFontSize(9);
-                currentY += 3;
-            }
-
-            // 3. Detalhes
-            doc.setFont("helvetica", "bold");
-            doc.text("3. Detalhes do Serviço", 15, currentY); currentY += spacing + 1;
-            doc.setFont("helvetica", "normal");
-
-            let detailsText = `•   Incluso: Frete, pedágio${num(insurancePercent) > 0 ? ', seguro' : ''} e impostos.`;
-            if (otherCosts.length > 0) {
-                detailsText += " Adicionais inclusos: " + otherCosts.map(c => `${c.label} (R$ ${formatCur(c.value)})`).join(', ') + ".";
-            }
-            detailsText += " Modalidade: Rodoviário dedicado.";
-
-            const splitDetails = doc.splitTextToSize(detailsText, 175);
-            doc.text(splitDetails, indent, currentY);
-            currentY += (splitDetails.length * spacing) + 3;
-
-            // 4/5. Condições e Diferenciais
-            doc.setFont("helvetica", "bold");
-            doc.text("4. Condições e Diferenciais", 15, currentY); currentY += spacing + 1;
-            doc.setFont("helvetica", "normal");
-            doc.text(`•   Prazo conforme programação.`, indent, currentY); currentY += spacing;
-            doc.text(`•   Monitoramento em tempo real e eficiência logística.`, indent, currentY); currentY += spacing + 6;
-
-            // 6. Final
-            doc.setFont("helvetica", "bold");
-            doc.text("5. Considerações Finais", 15, currentY); currentY += spacing + 1;
-            doc.setFont("helvetica", "normal");
-            doc.text("Em caso de dúvidas, estamos à disposição.", indent, currentY); currentY += 12;
-
-            // --- SIGNATURE ---
-            doc.setFont("helvetica", "bold");
-            doc.text(currentUser?.name || "Omnicargo Transportes", 15, currentY); currentY += 5;
-            doc.setFont("helvetica", "normal");
-            doc.setFontSize(8);
-            doc.text("Omnicargo Transportes", 15, currentY); currentY += 4;
-
-            const userEmail = currentUser?.username || "contato@omnicargo.com.br";
-            const userPhone = "(27) 99730-9770";
-
-            doc.setTextColor(primaryColor);
-            doc.text(userEmail, 15, currentY);
-            doc.setTextColor(0, 0, 0);
-            doc.text(" | " + userPhone, 15 + doc.getTextWidth(userEmail) + 2, currentY);
-
-            // --- FOOTER ---
-            const pageHeight = doc.internal.pageSize.height;
-            const footerY = pageHeight - 20;
-
-            doc.setDrawColor(200, 200, 200);
-            doc.line(15, footerY - 5, 195, footerY - 5);
-            doc.setDrawColor(243, 112, 33);
-            doc.line(170, footerY - 5, 195, footerY - 5);
-
-            // Left: Phones
-            if (logoFull) {
-                // Try to render logo again small in footer or just text
-                // Let's use text for cleaner footer as per request "make part of composition" - we used it on header. 
-                // We can put the icon on the right
-                if (logoIcon) {
-                    doc.addImage(logoIcon, 'JPEG', 185, footerY - 2, 10, 10);
-                }
-            }
-
-            doc.setFontSize(7);
-            doc.setTextColor(grayColor);
-            doc.text("Tel: +55 27 99730-9770 | +55 27 3207-1920", 15, footerY);
-            doc.text("Email: contato@omnicargo.com.br", 15, footerY + 3);
-            doc.text("End: Cândido Portinari, 27, Ed. River Center, Sl 401, Vitória - ES", 15, footerY + 6);
-            doc.text("www.omnicargo.com.br", 15, footerY + 9);
-
-            // OPEN POPUP
-            const blob = doc.output('bloburl');
-            window.open(blob, '_blank', 'width=800,height=1000');
-
+            const [completa, icone] = await Promise.all([carregar('/logo-full.png', 'PNG'), carregar('/logo-icon.jpg', 'JPEG')]);
+            const prazo = paymentTermDays !== '' ? parseInt(paymentTermDays, 10) : NaN;
+            const { doc } = gerarPropostaPdf({
+                cliente: customers.find(c => c.id === selectedCustomerId)?.name || "Cliente não informado",
+                data: new Date().toLocaleDateString('pt-BR'),
+                cotacao: editingId ? (history.find(h => h.id === editingId)?.proposalNumber || "N/A") : "NOVA",
+                origem: origin,
+                destino: destination,
+                veiculo: vehicleType,
+                mercadoria: merchandiseType,
+                prazoColeta: disponibilidade,
+                prazoPagamentoDias: Number.isFinite(prazo) ? prazo : null,
+                valorViagem: calcData.finalFreight,
+                modalidade: opcoes.modalidade,
+                quantidadeViagens: opcoes.quantidadeViagens,
+                composicao: openCostToClient ? buildCompositionLines() : null,
+                assinatura: {
+                    nome: currentUser?.name || '',
+                    email: currentUser?.username || '',
+                    telefone: opcoes.telefone,
+                },
+            }, { completa, icone });
+            window.open(doc.output('bloburl'), '_blank', 'width=800,height=1000');
+            setPropostaModalAberto(false);
         } catch (error) {
             console.error(error);
             showFeedback("Erro ao gerar PDF.", "error");
+        } finally {
+            setGerandoProposta(false);
         }
     };
 
@@ -4771,6 +4602,16 @@ Disponibilidade: ${disponibilidade}`;
                                                 <button onClick={generatePDF} className="col-span-2 bg-white border border-[#e5e7eb] text-[#111827] py-2.5 rounded-lg font-medium text-xs hover:bg-[#f9fafb] flex items-center justify-center gap-1.5 transition-colors">
                                                     <FileDown className="w-3.5 h-3.5 text-[#1d6fb8]" strokeWidth={1.75} /> PDF Comercial
                                                 </button>
+                                                {propostaModalAberto && (
+                                                    <GerarPropostaModal
+                                                        nomeUsuario={currentUser?.name || ''}
+                                                        emailUsuario={currentUser?.username || ''}
+                                                        telefoneInicial={telefonePropostaSessao}
+                                                        gerando={gerandoProposta}
+                                                        onGerar={gerarPropostaComercial}
+                                                        onFechar={() => setPropostaModalAberto(false)}
+                                                    />
+                                                )}
                                             </div>
                                         </div>
                                     </div>
