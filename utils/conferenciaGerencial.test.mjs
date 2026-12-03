@@ -1,6 +1,6 @@
 // Conferência gerencial: o crédito presumido soma só na margem gerencial e
 // não toca o preço ao cliente nem as margens Real/Líquida.
-import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO } from './conferenciaGerencial.ts';
+import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO, montarFechamento } from './conferenciaGerencial.ts';
 import { calcularPreco } from './motorPreco.ts';
 import { calcularCustosOcultos } from './custosOcultos.ts';
 
@@ -56,6 +56,28 @@ eq('comissão 1% tira 1 p.p.', r2(calcularCustosOcultos({
     receita: preco.finalFreight, custoTerceiro: preco.bfEfetivo, margemBrutaRS: preco.realProfitAmount,
     prazoDias: '', comissaoPercent: '1', taxasAntecipacao: fedTaxes.anticipationRates, comissaoPadrao: 1,
 }).margemLiquidaPercent), r2(preco.realMarginPercent - 1));
+
+// ---------- fechamento: a lista fecha com o motor, sem item escondido ----------
+for (const [nome, extra] of [['calcular', {}], ['com extras e outros custos', { extraCosts: 180, otherCosts: [{ id: 'a', label: 'Escolta', value: 420 }] }], ['tabelado', { modoTabelado: true, valorFinalTabelado: 11000 }], ['rota isenta', { icmsPercent: 0 }]]) {
+    const ent = { ...entrada, ...extra };
+    const p = calcularPreco(ent);
+    const o = calcularCustosOcultos({ receita: p.finalFreight, custoTerceiro: p.bfEfetivo, margemBrutaRS: p.realProfitAmount, prazoDias: '30', comissaoPercent: '1', taxasAntecipacao: fedTaxes.anticipationRates, comissaoPadrao: 1 });
+    const cg = calcularConferenciaGerencial({ receita: p.finalFreight, icmsRS: p.icmsAmount, lucroLiquidoRS: o.lucroLiquido, creditoPresumidoPercent: 20 });
+    const f = montarFechamento({
+        receita: p.finalFreight, custoTerceiro: p.bfEfetivo, pedagio: ent.tolls,
+        outrosCustos: ent.extraCosts + ent.otherCosts.reduce((a, c) => a + c.value, 0),
+        seguroCobrado: p.adValoremSelling, seguroApolice: p.adValoremCost, icms: p.icmsAmount, federais: p.fedTaxesAmount,
+        comissao: o.custoComissao, antecipacao: o.custoAntecipacao, creditoPresumido: cg.ganhoCreditoRS,
+    });
+    eq(`${nome}: bruta do fechamento = margem real do motor`, r2(f.margemBruta), r2(p.realProfitAmount));
+    eq(`${nome}: líquida do fechamento = Custos Ocultos`, r2(f.margemLiquida), r2(o.lucroLiquido));
+    eq(`${nome}: gerencial do fechamento = conferência`, r2(f.margemGerencial), r2(cg.lucroGerencialRS));
+    eq(`${nome}: ganho no seguro = cobrado − apólice`, r2(f.ganhoSeguro), r2(p.adValoremSelling - p.adValoremCost));
+}
+// Exemplo do pedido: R$ 400 de ad valorem cobrado (200 mil × 0,2%), apólice a 0,03%.
+const ex = calcularPreco({ ...entrada, insurancePercent: 0.2 });
+eq('ad valorem cobrado = 400', r2(ex.adValoremSelling), 400);
+eq('apólice = 60', r2(ex.adValoremCost), 60);
 
 console.log(`${ok} ok, ${falhas} falha(s)`);
 process.exit(falhas ? 1 : 0);

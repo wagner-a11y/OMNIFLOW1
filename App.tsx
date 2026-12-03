@@ -7,7 +7,7 @@ import {
     Activity, AlertTriangle, ArrowDown, ArrowRight, Award, BarChart3, Calendar, Check, CheckCircle, ChevronDown, Clock, Copy as ClipboardCopy, CopyPlus, DollarSign, Download, Edit3, FileDown, FileText, Factory, Hash, History, IdCard, ImageIcon, Info, Key, Layers, Link2, Lock, LogOut, Map as MapIcon, Package, Percent, PieChart, Plus, PlusCircle, RotateCcw, Save, Scale, Search, Send, Settings, Sparkles, Target, ThumbsDown, ThumbsUp, Trash2, TrendingUp, Truck, Tv, Upload, UserCheck, Users, Wrench, X, Zap
 } from 'lucide-react';
 import { calcularCustosOcultos } from './utils/custosOcultos';
-import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO } from './utils/conferenciaGerencial';
+import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO, montarFechamento } from './utils/conferenciaGerencial';
 import ConferenciaGerencial from './components/ConferenciaGerencial';
 import { calcularPreco } from './utils/motorPreco';
 import { criarCoalescedor } from './utils/coalescer';
@@ -4408,6 +4408,21 @@ Disponibilidade: ${disponibilidade}`;
                                                 icmsPercent={parseFloat(icmsPercent.replace(',', '.')) || 0}
                                                 icmsRS={calcData.icmsAmount}
                                                 inclusos={buildCompositionItems().map(i => ({ label: i.label, valor: i.value }))}
+                                                seguroCobradoRS={calcData.adValoremSelling}
+                                                seguroApoliceRS={calcData.adValoremCost}
+                                                fechamento={montarFechamento({
+                                                    receita: calcData.finalFreight,
+                                                    custoTerceiro: calcData.bfEfetivo,
+                                                    pedagio: num(tolls),
+                                                    outrosCustos: num(extraCosts) + otherCosts.reduce((acc, c) => acc + c.value, 0),
+                                                    seguroCobrado: calcData.adValoremSelling,
+                                                    seguroApolice: calcData.adValoremCost,
+                                                    icms: calcData.icmsAmount,
+                                                    federais: calcData.fedTaxesAmount,
+                                                    comissao: custosOcultos.custoComissao,
+                                                    antecipacao: custosOcultos.custoAntecipacao,
+                                                    creditoPresumido: conferenciaGerencial.ganhoCreditoRS,
+                                                })}
                                                 formatCur={formatCur}
                                             />
                                         )}
@@ -4524,16 +4539,19 @@ Disponibilidade: ${disponibilidade}`;
                                     {/* Final Freight Summary - Side Column */}
                                     <div className="bg-white border border-[#e5e7eb] p-6 rounded-xl flex flex-col gap-5">
                                         <div className="w-full text-center p-4 bg-[#f9fafb] rounded-lg border border-[#e5e7eb]">
-                                            <p className="text-2xl font-medium text-[#111827]">{calcData.realMarginPercent.toFixed(1)}%</p>
-                                            <p className="text-[11px] font-normal text-[#6b7280]">Margem Real</p>
-                                            <div className="mt-2 h-1.5 w-full bg-[#e5e7eb] rounded-full overflow-hidden">
-                                                <div className={`h-full rounded-full transition-all ${calcData.realMarginPercent >= marginThreshold ? 'bg-emerald-500' : calcData.realMarginPercent > 0 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${Math.max(0, Math.min(100, calcData.realMarginPercent))}%` }}></div>
+                                            {/* DESTAQUE = LÍQUIDA (bruta − comissão − antecipação), a margem do
+                                                comercial. Só troca de destaque: as contas, o que é gravado e o
+                                                gate de margem seguem iguais (o gate e a barra continuam na BRUTA). */}
+                                            <p className={`text-2xl font-medium ${custosOcultos.lucroLiquido > 0 ? 'text-[#111827]' : 'text-red-600'}`}>{custosOcultos.margemLiquidaPercent.toFixed(1)}%</p>
+                                            <p className="text-[11px] font-normal text-[#6b7280]">Margem líquida (comercial)</p>
+                                            <div className="mt-3 pt-2 border-t border-[#e5e7eb]">
+                                                <p className="text-[10px] font-normal text-[#6b7280]">
+                                                    Margem bruta (antes de comissão e antecipação): <span className="font-medium text-[#374151]">{calcData.realMarginPercent.toFixed(1)}%</span>
+                                                </p>
+                                                <div className="mt-1.5 h-1 w-full bg-[#e5e7eb] rounded-full overflow-hidden" title={`Margem bruta contra a meta de ${marginThreshold}%`}>
+                                                    <div className={`h-full rounded-full transition-all ${calcData.realMarginPercent >= marginThreshold ? 'bg-emerald-500' : calcData.realMarginPercent > 0 ? 'bg-amber-500' : 'bg-red-500'}`} style={{ width: `${Math.max(0, Math.min(100, calcData.realMarginPercent))}%` }}></div>
+                                                </div>
                                             </div>
-                                            {/* Margem líquida (bruta − antecipação − comissão). Informativo
-                                                interno: a barra e o gate de margem continuam na BRUTA. */}
-                                            <p className="text-[10px] font-normal text-[#6b7280] mt-2">
-                                                Líquida: <span className={`font-medium ${custosOcultos.lucroLiquido > 0 ? 'text-emerald-600' : 'text-red-600'}`}>{custosOcultos.margemLiquidaPercent.toFixed(1)}%</span>
-                                            </p>
                                             {/* Prazo e comissão ao vivo: mesmo estado do bloco Custos Ocultos */}
                                             <div className="grid grid-cols-2 gap-2 mt-3 text-left">
                                                 <div>{controlePrazo()}</div>

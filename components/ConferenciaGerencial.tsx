@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
-import type { ConferenciaGerencialResultado } from '../utils/conferenciaGerencial';
+import type { ConferenciaGerencialResultado, Fechamento } from '../utils/conferenciaGerencial';
 import type { CustosOcultosResultado } from '../utils/custosOcultos';
 
 /**
@@ -23,6 +23,12 @@ interface Props {
     icmsRS: number;
     /** Itens que o cliente paga (mesma lista da composição ao cliente). */
     inclusos: ItemIncluso[];
+    /** Ad valorem cobrado do cliente (calcData.adValoremSelling). */
+    seguroCobradoRS: number;
+    /** Custo da apólice que a margem já desconta (calcData.adValoremCost). */
+    seguroApoliceRS: number;
+    /** Do frete final à margem gerencial, linha a linha (utils/conferenciaGerencial). */
+    fechamento: Fechamento;
     formatCur: (n: number) => string;
 }
 
@@ -35,11 +41,11 @@ const Linha: React.FC<{ tem: boolean; label: string; detalhe?: string; valor?: s
             <span className={tem ? '' : 'text-[#9ca3af]'}>{label}</span>
             {detalhe && <span className="text-[#9ca3af]">· {detalhe}</span>}
         </span>
-        {valor && <span className={`text-xs font-medium ${cor ?? 'text-[#111827]'}`}>{valor}</span>}
+        {valor && <span className={`text-xs font-medium whitespace-nowrap ${cor ?? 'text-[#111827]'}`}>{valor}</span>}
     </div>
 );
 
-const ConferenciaGerencial: React.FC<Props> = ({ gerencial, ocultos, icmsPercent, icmsRS, inclusos, formatCur }) => {
+const ConferenciaGerencial: React.FC<Props> = ({ gerencial, ocultos, icmsPercent, icmsRS, inclusos, seguroCobradoRS, seguroApoliceRS, fechamento, formatCur }) => {
     const [aberto, setAberto] = useState(false);
     const R = (n: number) => `R$ ${formatCur(n)}`;
     const prazoTxt = ocultos.prazoDias === null ? 'prazo não informado' : ocultos.prazoDias === 0 ? 'à vista' : `${ocultos.prazoDias} dias a ${pct(ocultos.taxaAntecipacao, 2)}`;
@@ -96,7 +102,24 @@ const ConferenciaGerencial: React.FC<Props> = ({ gerencial, ocultos, icmsPercent
                             <Linha tem={gerencial.ganhoCreditoRS > 0} label="Crédito presumido ICMS" valor={gerencial.ganhoCreditoRS > 0 ? `+ ${R(gerencial.ganhoCreditoRS)}` : 'não tem'} cor={gerencial.ganhoCreditoRS > 0 ? 'text-emerald-600' : 'text-[#9ca3af]'} />
                             <Linha tem={ocultos.custoComissao > 0} label="Comissão" detalhe={pct(ocultos.comissaoPercent, 2)} valor={ocultos.custoComissao > 0 ? `− ${R(ocultos.custoComissao)}` : 'não tem'} cor={ocultos.custoComissao > 0 ? 'text-red-500' : 'text-[#9ca3af]'} />
                             <Linha tem={ocultos.custoAntecipacao > 0} label="Antecipação" detalhe={prazoTxt} valor={ocultos.custoAntecipacao > 0 ? `− ${R(ocultos.custoAntecipacao)}` : 'não tem'} cor={ocultos.custoAntecipacao > 0 ? 'text-red-500' : 'text-[#9ca3af]'} />
+                            <Linha tem={seguroApoliceRS > 0} label="Custo do seguro (apólice)" valor={seguroApoliceRS > 0 ? `− ${R(seguroApoliceRS)}` : 'não tem'} cor={seguroApoliceRS > 0 ? 'text-red-500' : 'text-[#9ca3af]'} />
+                            <Linha tem={fechamento.ganhoSeguro !== 0} label="Ganho no seguro" detalhe={`cobrado ${R(seguroCobradoRS)} − apólice ${R(seguroApoliceRS)}`}
+                                valor={`${fechamento.ganhoSeguro >= 0 ? '+' : '−'} ${R(Math.abs(fechamento.ganhoSeguro))}`}
+                                cor={fechamento.ganhoSeguro > 0 ? 'text-emerald-600' : fechamento.ganhoSeguro < 0 ? 'text-red-500' : 'text-[#9ca3af]'} />
                         </div>
+                    </div>
+
+                    {/* Fechamento: tudo que é receita, custo e ganho, até a gerencial */}
+                    <div className="rounded-lg bg-white border border-[#e5e7eb] p-3">
+                        <p className="text-[10px] uppercase tracking-wide text-[#6b7280] mb-1.5">Fechamento do frete</p>
+                        {fechamento.linhas.map((l, k) => (
+                            <div key={k} className={`flex items-center justify-between py-1 ${l.tipo === 'subtotal' ? 'border-t border-[#d1d5db] mt-1 pt-1.5 font-medium text-[#111827]' : 'text-[#374151]'}`}>
+                                <span className="text-xs">{l.tipo === 'custo' ? '(−) ' : l.tipo === 'ganho' ? '(+) ' : l.tipo === 'subtotal' ? '= ' : ''}{l.label}</span>
+                                <span className={`text-xs ${l.tipo === 'custo' ? 'text-red-500' : l.tipo === 'ganho' ? 'text-emerald-600' : l.tipo === 'subtotal' && l.label === 'Margem gerencial' ? 'text-[#4f46e5]' : 'text-[#111827]'}`}>
+                                    {l.tipo === 'custo' ? '− ' : l.tipo === 'ganho' ? '+ ' : ''}{R(l.valor)}
+                                </span>
+                            </div>
+                        ))}
                     </div>
                     <p className="text-[9px] font-medium uppercase tracking-tight text-[#9ca3af]">
                         Visão interna. Não altera o preço ao cliente, o PDF, o Pipefy, o Ramper nem a margem do comercial.
