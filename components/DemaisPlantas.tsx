@@ -11,6 +11,8 @@ import {
 import { MapaPlantas, carregarPlantas } from '../services/suzanoPlanta';
 import PlantasSuzano from './PlantasSuzano';
 import HistoricoSuzano from './HistoricoSuzano';
+import BotaoCriarTodas from './BotaoCriarTodas';
+import { planoCriarTodas, type ResultadoCriacao, type ResumoCriarTodas } from '../utils/criarTodas';
 
 // ============================================================================
 // DEMAIS PLANTAS — prévia.
@@ -168,6 +170,18 @@ const DemaisPlantas: React.FC<Props> = ({ marginThreshold, ehMaster, autor, aoGr
         } finally {
             setCalculando(p => ({ ...p, [l.linhaExcel]: false }));
         }
+    };
+
+    // ---- Criar todas: só as linhas com preço e sem pendência, uma por vez ----
+    const planoTodas = planoCriarTodas(linhas ?? [], new Set((resultados ?? []).filter(r => r.ok).map(r => r.dt)));
+    const marcarCriadas = (rs: ResultadoCriacao[]) => {
+        const props = new Map(rs.filter(r => r.ok && r.proposta).map(r => [r.dt, r.proposta as string]));
+        if (props.size) setLinhas(ls => (ls ?? []).map(l => (props.has(l.referencia) ? { ...l, jaLancada: props.get(l.referencia) } : l)));
+        setResultados(p => [...(p ?? []).filter(x => !rs.some(r => r.dt === x.dt)), ...rs.map(r => ({ dt: r.dt, ok: r.ok, jaExistia: r.jaExistia, proposta: r.proposta, erro: r.erro }))]);
+    };
+    const aoTerminarTodas = async (r: ResumoCriarTodas) => {
+        if (r.criadas) await aoGravar?.();
+        setRecargaHistorico(n => n + 1);
     };
 
     const { pendentes, prontas } = useMemo(() => {
@@ -582,7 +596,16 @@ const DemaisPlantas: React.FC<Props> = ({ marginThreshold, ehMaster, autor, aoGr
             {!!prontas.length && (
                 <div className="bg-white border border-[#e5e7eb] rounded-xl overflow-hidden">
                     <div className="px-6 py-4 border-b border-[#e5e7eb] flex flex-wrap items-center justify-between gap-3">
-                        <p className="text-sm font-medium text-[#111827]">{prontas.length} linha(s) pronta(s)</p>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <p className="text-sm font-medium text-[#111827]">{prontas.length} linha(s) pronta(s)</p>
+                            <BotaoCriarTodas
+                                plano={planoTodas}
+                                criarUma={l => criarCotacoesDemaisPlantas([l], autor)}
+                                aoCriarLinha={marcarCriadas}
+                                aoTerminar={aoTerminarTodas}
+                                desabilitado={gravando}
+                            />
+                        </div>
                         <div className="flex flex-wrap gap-5 text-xs">
                             <span className="text-[#6b7280]">Recebido <strong className="text-[#111827]">{brl(totais.recebido)}</strong></span>
                             <span className="text-[#6b7280]">A pagar <strong className="text-[#111827]">{brl(totais.pagar)}</strong></span>

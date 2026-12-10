@@ -21,6 +21,8 @@ import SeloEnvio, { type AlvoEnvio } from './SeloEnvio';
 import { useEnvioCargas } from './useEnvioCargas';
 import FiltroCargas from './FiltroCargas';
 import BarraLancarPendentes from './BarraLancarPendentes';
+import BotaoCriarTodas from './BotaoCriarTodas';
+import { planoCriarTodas, type ResultadoCriacao, type ResumoCriarTodas } from '../utils/criarTodas';
 import { cotacoesPorDt } from '../services/fastDelivery';
 import { quemEnviou } from '../services/linhaDoTempo';
 import { filtrarOrdenarCargas, veiculosPresentes, type OrdemCargas } from '../utils/ordenarCargas';
@@ -233,6 +235,23 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
         }
     };
     const envio = useEnvioCargas(async () => { await atualizarStatus(); setRecargaHistorico(n => n + 1); });
+
+    // ---- Criar todas: só as Novas com preço, uma por vez (utils/criarTodas) ----
+    const criadasAgora = new Set((resultados ?? []).filter(r => r.ok).map(r => r.dt));
+    const planoTodas = planoCriarTodas(linhas ?? [], criadasAgora);
+    /** A cada linha criada: ela passa para "Já lançadas" na hora. */
+    const marcarCriadas = (rs: ResultadoCriacao[]) => {
+        const props = new Map(rs.filter(r => r.ok && r.proposta).map(r => [r.dt, r.proposta as string]));
+        if (!props.size) return;
+        setLinhas(ls => (ls ?? []).map(l => (props.has(l.referencia) && !l.repetidaNoArquivo ? { ...l, jaLancada: props.get(l.referencia) } : l)));
+        setResultados(p => [...(p ?? []).filter(x => !props.has(x.dt)), ...rs.filter(r => props.has(r.dt)).map(r => ({ dt: r.dt, ok: true, jaExistia: r.jaExistia, proposta: r.proposta }))]);
+    };
+    const aoTerminarTodas = async (r: ResumoCriarTodas) => {
+        const atualizadas = (linhas ?? []).map(l => (r.propostas.has(l.referencia) && !l.repetidaNoArquivo ? { ...l, jaLancada: r.propostas.get(l.referencia) } : l));
+        await atualizarStatus(atualizadas, null);
+        if (r.criadas) await aoGravar?.();
+        setRecargaHistorico(n => n + 1);
+    };
     /** Cotações das linhas visíveis que ainda têm Pipefy ou Ramper pendente. */
     const cargasPendentes = [...new Map(visiveis
         .map(l => cotacoesDt.get(l.referencia))
@@ -844,10 +863,19 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                         </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#f3f4f6]">
+                        <div className="flex flex-wrap items-center gap-3">
                         <FiltroCargas
                             veiculos={veiculosPresentes(visiveisBase, l => l.tipoVeiculo)}
                             veiculo={veiculoFiltro} ordem={ordem} onVeiculo={setVeiculoFiltro} onOrdem={setOrdem}
                         />
+                        <BotaoCriarTodas
+                            plano={planoTodas}
+                            criarUma={l => criarCotacoesFastDelivery([l], autor, modalidade)}
+                            aoCriarLinha={marcarCriadas}
+                            aoTerminar={aoTerminarTodas}
+                            desabilitado={gravando}
+                        />
+                        </div>
                         {filtro !== 'novas' && (
                             <BarraLancarPendentes pendentes={cargasPendentes.length} lote={envio.lote}
                                 onLancar={() => envio.lancar(cargasPendentes)} onFecharResumo={envio.fecharResumo} />
