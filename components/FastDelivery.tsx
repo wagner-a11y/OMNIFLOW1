@@ -5,18 +5,25 @@ import {
     // montagem do card do Pipefy passou para o service, onde prévia e histórico
     // usam a MESMA função — com a trava que consulta o banco antes de mandar.
     ApoioFastDelivery, LinhaPrevia, ORIGEM_FIXA, OPERACAO, ResultadoCotacao, SOLICITANTE_FIXO,
-    carregarApoio, coletaAjustada, observacaoDaCarga,
+    carregarApoio, coletaAjustada,
     corDaMargem, criarCotacoesFastDelivery, lerExcelOtm, marcarJaLancadas,
     classificarEquipamento, tiposDaTabela, CARROCERIAS, CARROCERIA_PADRAO, codigosSemCarroceria,
     // A lista e os botões do histórico foram para HistoricoSuzano; aqui ficam
     // só o tipo e os envios, que a prévia usa para mandar a carga recém-criada.
-    CotacaoHistorico, enviarCargaAoPipefy, enviarCargaAoRamper,
+    CotacaoHistorico,
     // "A pagar" à mão quando o destino não está na tabela de preço — o mesmo
     // par (definir + converter texto) que as Demais Plantas já usavam.
     definirValorManualFast, numero,
     type ModalidadeFast,
 } from '../services/fastDelivery';
 import HistoricoSuzano from './HistoricoSuzano';
+import SeloEnvio, { type AlvoEnvio } from './SeloEnvio';
+import { useEnvioCargas } from './useEnvioCargas';
+import FiltroCargas from './FiltroCargas';
+import BarraLancarPendentes from './BarraLancarPendentes';
+import { cotacoesPorDt } from '../services/fastDelivery';
+import { quemEnviou } from '../services/linhaDoTempo';
+import { filtrarOrdenarCargas, veiculosPresentes, type OrdemCargas } from '../utils/ordenarCargas';
 
 // ============================================================================
 // FAST DELIVERY — prévia (Bloco 2 de 3).
@@ -58,9 +65,6 @@ interface Props {
 }
 
 const MODALIDADE_SP: ModalidadeFast = { operacao: OPERACAO, origem: ORIGEM_FIXA };
-
-/** Estado de envio de uma linha já gravada, por destino de integração. */
-type EstadoEnvio = { enviando?: boolean; enviado?: boolean; erro?: string };
 
 const brl = (v: number | null) =>
     v === null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -105,8 +109,11 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     const [gravando, setGravando] = useState(false);
     const [resultados, setResultados] = useState<ResultadoCotacao[] | null>(null);
     const [erroGravacao, setErroGravacao] = useState<string | null>(null);
-    const [ramper, setRamper] = useState<Record<string, EstadoEnvio>>({});
-    const [pipefy, setPipefy] = useState<Record<string, EstadoEnvio>>({});
+    /** Cotação existente por DT (linhas já lançadas e recém-criadas): status de envio vem do BANCO. */
+    const [cotacoesDt, setCotacoesDt] = useState<Map<string, CotacaoHistorico>>(new Map());
+    const [quem, setQuem] = useState<Awaited<ReturnType<typeof quemEnviou>>>(new Map());
+    const [veiculoFiltro, setVeiculoFiltro] = useState('');
+    const [ordem, setOrdem] = useState<OrdemCargas>('padrao');
     const [criandoUma, setCriandoUma] = useState<Record<string, boolean>>({});
     /** Filtro da lista. 'novas' e o padrao: e o que o operador quer lancar. */
     const [filtro, setFiltro] = useState<'todas' | 'novas' | 'lancadas'>('novas');
@@ -202,7 +209,35 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     }, [linhas]);
 
     /** O que a tabela de baixo mostra, conforme o filtro. */
-    const visiveis = filtro === 'novas' ? prontas : filtro === 'lancadas' ? lancadas : [...prontas, ...lancadas];
+    const visiveisBase = filtro === 'novas' ? prontas : filtro === 'lancadas' ? lancadas : [...prontas, ...lancadas];
+    // Filtro por veículo e ordenação (utils/ordenarCargas) — a mesma regra do histórico.
+    const visiveis = filtrarOrdenarCargas(visiveisBase, {
+        veiculo: l => l.tipoVeiculo, margem: l => l.margemPercent, destino: l => l.cidadeOriginal,
+    }, veiculoFiltro, ordem);
+
+    /**
+     * Relê do banco as cotações destas DTs (status de Pipefy/Ramper e quem
+     * enviou). É o que faz o selo da prévia dizer a verdade depois de um F5.
+     */
+    const atualizarStatus = async (ls: LinhaPrevia[] | null = linhas, res: ResultadoCotacao[] | null = resultados) => {
+        const dts = (ls ?? [])
+            .filter(l => l.jaLancada || (res ?? []).some(r => r.dt === l.referencia && r.ok))
+            .map(l => l.referencia);
+        if (!dts.length) { setCotacoesDt(new Map()); setQuem(new Map()); return; }
+        try {
+            const mapa = await cotacoesPorDt(dts);
+            setCotacoesDt(mapa);
+            setQuem(await quemEnviou([...mapa.values()].map(c => c.id)));
+        } catch (e) {
+            setErroGravacao((e as Error).message);
+        }
+    };
+    const envio = useEnvioCargas(async () => { await atualizarStatus(); setRecargaHistorico(n => n + 1); });
+    /** Cotações das linhas visíveis que ainda têm Pipefy ou Ramper pendente. */
+    const cargasPendentes = [...new Map(visiveis
+        .map(l => cotacoesDt.get(l.referencia))
+        .filter((c): c is CotacaoHistorico => !!c && (!c.pipefySentAt || !c.ramperSentAt))
+        .map(c => [c.id, c])).values()];
 
     // Totais do que está À VISTA, não do arquivo inteiro: somar linhas já
     // lançadas contaria de novo dinheiro que já entrou noutro lote.
@@ -232,8 +267,10 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
             if (!r.totalLinhas) { setErro('A planilha não tem linhas de dados.'); return; }
             // Consulta as DTs já lançadas AQUI, no upload: descobrir isso só na
             // hora de gravar seria tarde para quem ainda está decidindo.
-            setLinhas(await marcarJaLancadas(r.linhas));
+            const marcadas = await marcarJaLancadas(r.linhas);
+            setLinhas(marcadas);
             setColunasFaltando(r.colunasFaltando);
+            await atualizarStatus(marcadas, null);
         } catch (err) {
             setErro((err as Error).message);
         } finally {
@@ -279,6 +316,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
         try {
             const r = await criarCotacoesFastDelivery(prontas, autor, modalidade);
             setResultados(r);
+            await atualizarStatus(linhas, r);
             // Sem isto, a lista de cotações do OmniFlow continuaria mostrando o
             // estado anterior e o operador acharia que nada foi criado.
             if (r.some(x => x.ok && !x.jaExistia)) await aoGravar?.();
@@ -292,84 +330,22 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     /** Cotação gravada de uma DT, quando houver. */
     const gravada = (dt: string) => resultados?.find(r => r.dt === dt && r.ok && !r.jaExistia);
 
-    /**
-     * A linha da prévia, no formato que o envio entende.
-     *
-     * Existe para que prévia e histórico usem A MESMA função de envio — a que
-     * confere o banco antes de mandar. Antes, a prévia montava o payload do
-     * Pipefy aqui dentro e o histórico montaria outro: duas versões do mesmo
-     * card, fadadas a divergir, e só uma delas com trava.
-     *
-     * Os campos saem da linha e da cotação recém-gravada; `id` é o que amarra
-     * tudo, porque é por ele que a trava consulta a linha.
-     */
-    const previaComoCarga = (l: LinhaPrevia, cotacaoId: string, proposta: string): CotacaoHistorico => ({
-        id: cotacaoId,
-        proposta,
-        dt: l.referencia,
-        criadaEm: Date.now(),
-        // A origem do Fast é o OPL de Guarulhos, e é isso que a cotação grava.
-        origem: modalidade.origem,
-        destino: `${l.cidadeOriginal}${l.uf ? `/${l.uf}` : ''}`,
-        operacao: modalidade.operacao,
-        cliente: l.cliente,
-        tipoVeiculo: l.tipoVeiculo,
-        carroceria: l.carroceriaEfetiva,
-        peso: l.peso,
-        // A MESMA antecipação de uma hora que foi gravada na cotação.
-        coletaEm: coletaAjustada(l.dataColeta),
-        // A entrega vai como o OTM informou: sem a antecipação da coleta.
-        entregaEm: l.entregaEm,
-        observacoes: observacaoDaCarga(l.volume, l.instrucao),
-        // Remessa da planilha -> campo "Remessa" do card. Vai por aqui pra o
-        // primeiro envio (logo apos a importacao) ja levar o numero, sem
-        // depender de reabrir a cotacao.
-        remessa: l.remessa || null,
-        valorRecebido: l.valorRecebido,
-        valorAPagar: l.valorAPagar,
-        margem: l.margem,
-        margemPercent: l.margemPercent,
-        pipefySentAt: null, pipefyCardId: null, pipefyCardUrl: null, ramperSentAt: null,
-    });
-
-    /**
-     * Envia da prévia. Agora pelo mesmo caminho do histórico, o que traz junto
-     * a trava que consulta o banco: reenviar depois de um F5 devolve "já
-     * enviado" em vez de criar o segundo card.
-     */
-    const enviarDaPrevia = async (l: LinhaPrevia, alvo: 'ramper' | 'pipefy') => {
-        const r = gravada(l.referencia);
-        if (!r?.id || !r.proposta) return;
-        const set = alvo === 'ramper' ? setRamper : setPipefy;
-        set(p => ({ ...p, [l.referencia]: { enviando: true } }));
-        const carga = previaComoCarga(l, r.id, r.proposta);
-        const res = alvo === 'ramper' ? await enviarCargaAoRamper(carga) : await enviarCargaAoPipefy(carga);
-        set(p => ({
-            ...p,
-            [l.referencia]: res.erro ? { erro: res.erro } : { enviado: true },
-        }));
-        // O histórico precisa refletir o envio; ele relê do banco sozinho.
-        setRecargaHistorico(n => n + 1);
-    };
-
-    const BotaoEnvio: React.FC<{ l: LinhaPrevia; alvo: 'ramper' | 'pipefy' }> = ({ l, alvo }) => {
-        const mapa = alvo === 'ramper' ? ramper : pipefy;
-        const e = mapa[l.referencia] ?? {};
-        const rotulo = alvo === 'ramper' ? 'Ramper' : 'Pipefy';
-        // Enviado trava o botão. Erro NÃO trava: se não foi, tem que dar para
-        // tentar de novo — travar em "enviado" o que não enviou seria mentira.
-        if (e.enviado) {
-            return <span className="text-[10px] font-semibold text-emerald-700">✓ enviado ao {rotulo}</span>;
-        }
+    /** Selo de envio de uma carga que já tem cotação — o MESMO do histórico. */
+    const renderSelo = (c: CotacaoHistorico, alvo: AlvoEnvio) => {
+        const q = quem.get(c.id);
         return (
-            <div className="flex flex-col items-start gap-0.5">
-                <button type="button" disabled={e.enviando}
-                    onClick={() => enviarDaPrevia(l, alvo)}
-                    className="text-[10px] font-semibold text-[#1d6fb8] hover:underline disabled:text-[#9ca3af]">
-                    {e.enviando ? 'enviando…' : `→ ${rotulo}`}
-                </button>
-                {e.erro && <span className="text-[10px] font-medium text-red-600 max-w-[160px]">{e.erro}</span>}
-            </div>
+            <SeloEnvio
+                alvo={alvo}
+                enviadoEm={alvo === 'pipefy' ? c.pipefySentAt : c.ramperSentAt}
+                enviadoPor={alvo === 'pipefy' ? q?.pipefy : q?.ramper}
+                link={alvo === 'pipefy' ? (c.pipefyCardUrl || (c.pipefyCardId ? `https://app.pipefy.com/open-cards/${c.pipefyCardId}` : null)) : null}
+                reservadoEm={alvo === 'pipefy' ? q?.pipefyReservadoEm : q?.ramperReservadoEm}
+                ocupado={envio.ocupado(c, alvo)}
+                erro={envio.erroDe(c, alvo)}
+                aviso={envio.avisoDe(c, alvo)}
+                onEnviar={() => envio.enviar(c, alvo)}
+                onLiberar={ehMaster ? () => envio.liberar(c, alvo) : undefined}
+            />
         );
     };
 
@@ -378,7 +354,9 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
         setCriandoUma(p => ({ ...p, [l.referencia]: true }));
         try {
             const r = await criarCotacoesFastDelivery([l], autor, modalidade);
-            setResultados(p => [...(p ?? []).filter(x => x.dt !== l.referencia), ...r]);
+            const novos = [...(resultados ?? []).filter(x => x.dt !== l.referencia), ...r];
+            setResultados(novos);
+            await atualizarStatus(linhas, novos);
             if (r.some(x => x.ok && !x.jaExistia)) await aoGravar?.();
         } finally {
             setCriandoUma(p => ({ ...p, [l.referencia]: false }));
@@ -389,6 +367,21 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     const ColunaCotacao: React.FC<{ l: LinhaPrevia }> = ({ l }) => {
         // DT já lançada não ganha botão: relançar criaria a segunda cotação da
         // mesma carga, que é o erro que a operação não pode cometer.
+        // Já tem cotação no banco (lançada antes ou agora): proposta + selos de
+        // envio, com botão só no que está pendente. Linha repetida no MESMO
+        // arquivo não ganha selo próprio: a carga é a mesma da outra linha.
+        const cot = cotacoesDt.get(l.referencia);
+        if (cot && !l.repetidaNoArquivo) {
+            return (
+                <div className="flex flex-col gap-1.5">
+                    <span className="font-semibold text-emerald-700 text-[11px]">{cot.proposta}</span>
+                    <div className="flex gap-3">
+                        {renderSelo(cot, 'pipefy')}
+                        {renderSelo(cot, 'ramper')}
+                    </div>
+                </div>
+            );
+        }
         if (l.jaLancada || l.repetidaNoArquivo) {
             return (
                 <span className="text-amber-700 font-medium text-[11px]">
@@ -415,15 +408,8 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                 </span>
             );
         }
-        return (
-            <div className="flex flex-col gap-1">
-                <span className="font-semibold text-emerald-700">{r.proposta}</span>
-                <div className="flex gap-3">
-                    <BotaoEnvio l={l} alvo="ramper" />
-                    <BotaoEnvio l={l} alvo="pipefy" />
-                </div>
-            </div>
-        );
+        // Criada agora, mas o status ainda não voltou do banco.
+        return <span className="font-semibold text-emerald-700">{r.proposta}</span>;
     };
 
     /**
@@ -857,6 +843,16 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                             </span>
                         </div>
                     </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#f3f4f6]">
+                        <FiltroCargas
+                            veiculos={veiculosPresentes(visiveisBase, l => l.tipoVeiculo)}
+                            veiculo={veiculoFiltro} ordem={ordem} onVeiculo={setVeiculoFiltro} onOrdem={setOrdem}
+                        />
+                        {filtro !== 'novas' && (
+                            <BarraLancarPendentes pendentes={cargasPendentes.length} lote={envio.lote}
+                                onLancar={() => envio.lancar(cargasPendentes)} onFecharResumo={envio.fecharResumo} />
+                        )}
+                    </div>
                     <div className="overflow-x-auto">
                         <table className="w-full">
                             <Cabecalho />
@@ -991,6 +987,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                 pela operação. A tela nova não copiou esta tabela: usa esta. */}
             {aba === 'historico' && (
                 <HistoricoSuzano
+                    ehMaster={ehMaster}
                     operacao={modalidade.operacao}
                     marginThreshold={marginThreshold}
                     recarregarEm={recargaHistorico}

@@ -56,6 +56,22 @@ export const supabase = {
             throw new Error('supabase.functions.invoke() num teste: o stub nao chama Edge Function.');
         },
     },
+    // RPCs. `__SUPABASE_RPC__[nome]` manda, quando o teste quer um retorno
+    // específico. Sem isso, reservar_envio segue a fixture de
+    // freight_calculations: já enviado -> 'ja_enviado'; senão -> 'reservado'.
+    rpc: async (nome: string, params: { p_destino?: string } = {}) => {
+        const g = globalThis as { __SUPABASE_RPC__?: Record<string, unknown> };
+        if (g.__SUPABASE_RPC__ && nome in g.__SUPABASE_RPC__) return { data: g.__SUPABASE_RPC__[nome], error: null };
+        if (nome === 'reservar_envio') {
+            const fc = (fixtures().freight_calculations ?? {}) as Record<string, unknown>;
+            const enviado = params.p_destino === 'ramper'
+                ? !!(fc.ramper_sent_at || fc.ramper_opportunity_id)
+                : !!(fc.pipefy_sent_at || fc.pipefy_card_id);
+            return { data: enviado ? 'ja_enviado' : 'reservado', error: null };
+        }
+        if (nome === 'liberar_envio') return { data: true, error: null };
+        return { data: null, error: null };
+    },
     auth: { getSession: async () => ({ data: { session: null }, error: null }) },
     storage: { from: () => ({}) },
     channel: () => ({ on: () => ({ subscribe: () => ({}) }), subscribe: () => ({}) }),

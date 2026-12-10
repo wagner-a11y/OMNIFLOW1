@@ -1,9 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Info, Loader2, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Clock, Info, Loader2, RefreshCw } from 'lucide-react';
 import {
-    CotacaoHistorico, LIMITE_HISTORICO, carregarHistoricoFastDelivery,
-    corDaMargem, enviarCargaAoPipefy, enviarCargaAoRamper,
+    CotacaoHistorico, LIMITE_HISTORICO, carregarHistoricoFastDelivery, corDaMargem,
 } from '../services/fastDelivery';
+import { quemEnviou } from '../services/linhaDoTempo';
+import { filtrarOrdenarCargas, veiculosPresentes, type OrdemCargas } from '../utils/ordenarCargas';
+import SeloEnvio, { type AlvoEnvio } from './SeloEnvio';
+import { useEnvioCargas } from './useEnvioCargas';
+import FiltroCargas from './FiltroCargas';
+import BarraLancarPendentes from './BarraLancarPendentes';
+import LinhaDoTempoCotacao from './LinhaDoTempoCotacao';
 
 // ============================================================================
 // HISTÓRICO DAS CARGAS SUZANO — serve as duas operações.
@@ -27,7 +33,11 @@ interface Props {
      * acabou de enviar uma carga e o histórico precisa refletir isso.
      */
     recarregarEm?: number;
+    /** Master pode liberar uma reserva de envio presa. */
+    ehMaster?: boolean;
 }
+
+type QuemEnviou = Awaited<ReturnType<typeof quemEnviou>>;
 
 const brl = (v: number | null) =>
     v === null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -47,19 +57,22 @@ const CORES = {
     neutro: 'text-[#9ca3af]',
 } as const;
 
-const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarregarEm }) => {
+const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarregarEm, ehMaster }) => {
     const [historico, setHistorico] = useState<CotacaoHistorico[] | null>(null);
     const [carregando, setCarregando] = useState(false);
     const [erro, setErro] = useState<string | null>(null);
-    const [enviando, setEnviando] = useState<Record<string, boolean>>({});
-    const [erroEnvio, setErroEnvio] = useState<Record<string, string>>({});
-    /** Enviou, mas com ressalva (ex.: planta sem cliente vinculado). */
-    const [avisoEnvio, setAvisoEnvio] = useState<Record<string, string>>({});
+    /** Quem enviou e reservas ativas (colunas da migration; vazio antes dela). */
+    const [quem, setQuem] = useState<QuemEnviou>(new Map());
+    const [veiculo, setVeiculo] = useState('');
+    const [ordem, setOrdem] = useState<OrdemCargas>('padrao');
+    const [linhaDoTempo, setLinhaDoTempo] = useState<string | null>(null);
 
     const recarregar = async () => {
         setCarregando(true); setErro(null);
         try {
-            setHistorico(await carregarHistoricoFastDelivery(operacao));
+            const lista = await carregarHistoricoFastDelivery(operacao);
+            setHistorico(lista);
+            setQuem(await quemEnviou(lista.map(c => c.id)));
         } catch (e) {
             setErro((e as Error).message);
         } finally {
@@ -69,77 +82,30 @@ const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarrega
 
     useEffect(() => { void recarregar(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [operacao, recarregarEm]);
 
-    /**
-     * Envia e RELÊ do banco.
-     *
-     * A releitura não é zelo: é o que faz o status na tela vir do banco e não de
-     * um palpite otimista. Se a gravação do envio falhar, a linha volta dizendo
-     * "não enviado", que é a verdade.
-     */
-    const enviar = async (c: CotacaoHistorico, alvo: 'pipefy' | 'ramper') => {
-        const chave = `${c.id}:${alvo}`;
-        if (enviando[chave]) return;
-        setEnviando(p => ({ ...p, [chave]: true }));
-        setErroEnvio(p => { const q = { ...p }; delete q[chave]; return q; });
-        try {
-            const r = alvo === 'pipefy' ? await enviarCargaAoPipefy(c) : await enviarCargaAoRamper(c);
-            // Erro e aviso ocupam o mesmo lugar na tela, com pesos diferentes:
-            // erro mantém o botão (não foi), aviso acompanha um envio que foi.
-            if (r.erro) setErroEnvio(p => ({ ...p, [chave]: r.erro! }));
-            else if (r.aviso) setAvisoEnvio(p => ({ ...p, [chave]: r.aviso! }));
-            await recarregar();
-        } catch (e) {
-            setErroEnvio(p => ({ ...p, [chave]: (e as Error).message }));
-        } finally {
-            setEnviando(p => ({ ...p, [chave]: false }));
-        }
-    };
+    // Envio pela MESMA função com reserva atômica (services/envioReserva.ts),
+    // e a lista RELIDA do banco depois de cada ação.
+    const envio = useEnvioCargas(recarregar);
 
-    /**
-     * Status de envio de uma carga — função que devolve JSX, não componente
-     * declarado aqui dentro. Componente interno vira função nova a cada render
-     * e o React remonta a subárvore; aqui não há input, mas o padrão é o mesmo
-     * que fazia o campo "A pagar" das Demais Plantas perder o foco a cada tecla.
-     */
-    const renderEnvio = (c: CotacaoHistorico, alvo: 'pipefy' | 'ramper') => {
-        const enviadoEm = alvo === 'pipefy' ? c.pipefySentAt : c.ramperSentAt;
-        const chave = `${c.id}:${alvo}`;
-        const erroDaLinha = erroEnvio[chave];
-        const ocupado = !!enviando[chave];
+    const visiveis = useMemo(() => filtrarOrdenarCargas(historico ?? [], {
+        veiculo: c => c.tipoVeiculo, margem: c => c.margemPercent, destino: c => c.destino,
+    }, veiculo, ordem), [historico, veiculo, ordem]);
+    const pendentesVisiveis = visiveis.filter(c => !c.pipefySentAt || !c.ramperSentAt);
 
-        if (enviadoEm) {
-            const link = alvo === 'pipefy'
-                ? (c.pipefyCardUrl || (c.pipefyCardId ? `https://app.pipefy.com/open-cards/${c.pipefyCardId}` : null))
-                : null;
-            return (
-                <div className="flex flex-col items-start gap-0.5">
-                    <span className="text-[10px] font-semibold text-emerald-700">✓ enviado</span>
-                    <span className="text-[10px] text-[#9ca3af]">{dataCurta(enviadoEm)}</span>
-                    {avisoEnvio[chave] && (
-                        <span className="text-[10px] font-medium text-amber-700 max-w-[180px] block">
-                            {avisoEnvio[chave]}
-                        </span>
-                    )}
-                    {link && (
-                        <a href={link} target="_blank" rel="noopener noreferrer"
-                            className="text-[10px] font-semibold text-[#1d6fb8] hover:underline">
-                            abrir card
-                        </a>
-                    )}
-                </div>
-            );
-        }
+    const renderEnvio = (c: CotacaoHistorico, alvo: AlvoEnvio) => {
+        const q = quem.get(c.id);
         return (
-            <div className="flex flex-col items-start gap-0.5">
-                <button type="button" disabled={ocupado} onClick={() => enviar(c, alvo)}
-                    className="text-[10px] font-semibold text-white bg-[#1d6fb8] hover:bg-[#175a94] disabled:bg-[#e5e7eb] disabled:text-[#9ca3af] px-2 py-1 rounded transition-colors">
-                    {ocupado ? 'enviando…' : `→ ${alvo === 'pipefy' ? 'Pipefy' : 'Ramper'}`}
-                </button>
-                {/* Erro NÃO vira "enviado": se não foi, o botão continua ali. E
-                    quando o card foi criado mas o registro falhou, a mensagem do
-                    service diz isso com todas as letras — para ninguém reenviar. */}
-                {erroDaLinha && <span className="text-[10px] font-medium text-red-600 max-w-[180px] block">{erroDaLinha}</span>}
-            </div>
+            <SeloEnvio
+                alvo={alvo}
+                enviadoEm={alvo === 'pipefy' ? c.pipefySentAt : c.ramperSentAt}
+                enviadoPor={alvo === 'pipefy' ? q?.pipefy : q?.ramper}
+                link={alvo === 'pipefy' ? (c.pipefyCardUrl || (c.pipefyCardId ? `https://app.pipefy.com/open-cards/${c.pipefyCardId}` : null)) : null}
+                reservadoEm={alvo === 'pipefy' ? q?.pipefyReservadoEm : q?.ramperReservadoEm}
+                ocupado={envio.ocupado(c, alvo)}
+                erro={envio.erroDe(c, alvo)}
+                aviso={envio.avisoDe(c, alvo)}
+                onEnviar={() => envio.enviar(c, alvo)}
+                onLiberar={ehMaster ? () => envio.liberar(c, alvo) : undefined}
+            />
         );
     };
 
@@ -151,11 +117,19 @@ const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarrega
                         ? `${historico.length} carga(s) já lançada(s)${historico.length === LIMITE_HISTORICO ? ' (as mais recentes)' : ''}`
                         : 'Cargas já lançadas.'}
                 </p>
+                <div className="flex flex-wrap items-center gap-3">
+                <FiltroCargas
+                    veiculos={veiculosPresentes(historico ?? [], c => c.tipoVeiculo)}
+                    veiculo={veiculo} ordem={ordem} onVeiculo={setVeiculo} onOrdem={setOrdem}
+                />
+                <BarraLancarPendentes pendentes={pendentesVisiveis.length} lote={envio.lote}
+                    onLancar={() => envio.lancar(pendentesVisiveis)} onFecharResumo={envio.fecharResumo} />
                 <button type="button" onClick={recarregar} disabled={carregando}
                     className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#6b7280] bg-white border border-[#e5e7eb] hover:bg-[#f9fafb] disabled:text-[#9ca3af] transition-colors">
                     {carregando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.75} />}
                     {carregando ? 'Carregando…' : 'Atualizar'}
                 </button>
+                </div>
             </div>
 
             {erro && (
@@ -189,11 +163,13 @@ const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarrega
                                     <th className="px-3 py-2 text-right font-medium">Margem</th>
                                     <th className="px-3 py-2 text-left font-medium">Pipefy</th>
                                     <th className="px-3 py-2 text-left font-medium">Ramper</th>
+                                    <th className="px-3 py-2 text-left font-medium">Histórico</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#f3f4f6]">
-                                {historico.map(c => (
-                                    <tr key={c.id} className="hover:bg-[#f9fafb]">
+                                {visiveis.map(c => (
+                                    <React.Fragment key={c.id}>
+                                    <tr className="hover:bg-[#f9fafb]">
                                         <td className="px-3 py-2 text-xs whitespace-nowrap">
                                             {/* 0 = data desconhecida: cargas criadas antes de o insert
                                                 gravar created_at, e cujo id também não carrega o
@@ -222,7 +198,19 @@ const HistoricoSuzano: React.FC<Props> = ({ operacao, marginThreshold, recarrega
                                         </td>
                                         <td className="px-3 py-2 text-xs">{renderEnvio(c, 'pipefy')}</td>
                                         <td className="px-3 py-2 text-xs">{renderEnvio(c, 'ramper')}</td>
+                                        <td className="px-3 py-2 text-xs">
+                                            <button type="button" onClick={() => setLinhaDoTempo(v => (v === c.id ? null : c.id))}
+                                                className="flex items-center gap-1 text-[10px] font-semibold text-[#1d6fb8] hover:underline">
+                                                <Clock className="w-3 h-3" strokeWidth={1.75} /> {linhaDoTempo === c.id ? 'fechar' : 'ver'}
+                                            </button>
+                                        </td>
                                     </tr>
+                                    {linhaDoTempo === c.id && (
+                                        <tr className="bg-[#f9fafb]">
+                                            <td colSpan={10} className="px-6 py-4"><LinhaDoTempoCotacao cotacaoId={c.id} /></td>
+                                        </tr>
+                                    )}
+                                    </React.Fragment>
                                 ))}
                             </tbody>
                         </table>

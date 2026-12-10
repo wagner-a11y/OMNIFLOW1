@@ -710,6 +710,7 @@ const DemaisPlantas: React.FC<Props> = ({ marginThreshold, ehMaster, autor, aoGr
             {/* O MESMO histórico do Fast, filtrado por esta operação. */}
             {aba === 'historico' && (
                 <HistoricoSuzano
+                    ehMaster={ehMaster}
                     operacao={OPERACAO_DEMAIS_PLANTAS}
                     marginThreshold={marginThreshold}
                     recarregarEm={recargaHistorico}

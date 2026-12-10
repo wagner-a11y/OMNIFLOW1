@@ -5,6 +5,7 @@ import { VehicleType } from '../types';
 import { createPipefyCard } from './pipefy';
 import { createRamperCard } from './ramper';
 import { carregarPlantas, plantaPorOrigem } from './suzanoPlanta';
+import { enviarComReserva, falhaLimpa } from './envioReserva';
 
 // ============================================================================
 // FAST DELIVERY — leitura do Excel do OTM e montagem da prévia (Bloco 2).
@@ -1406,6 +1407,30 @@ export async function carregarHistoricoFastDelivery(
 }
 
 /**
+ * Cotações já existentes por DT — para a prévia mostrar o status de envio
+ * (Pipefy / Ramper) das linhas "Já lançadas" e das recém-criadas.
+ * Mesma regra da anti-duplicação: procura por DT em qualquer cotação do
+ * cliente Suzano Fast, sem filtrar a operação. Lê em blocos de 200 DTs.
+ */
+export async function cotacoesPorDt(dts: string[]): Promise<Map<string, CotacaoHistorico>> {
+    const unicas = [...new Set(dts.filter(Boolean))];
+    const out = new Map<string, CotacaoHistorico>();
+    for (let i = 0; i < unicas.length; i += 200) {
+        const { data, error } = await supabase
+            .from('freight_calculations')
+            .select(COLUNAS_HISTORICO)
+            .eq('customer_id', CLIENTE_SUZANO_FAST)
+            .in('client_reference', unicas.slice(i, i + 200))
+            .is('deleted_at', null);
+        if (error) throw new Error(`Não consegui ler o status de envio: ${error.message}`);
+        for (const c of ((data ?? []) as unknown as Record<string, unknown>[]).map(linhaParaHistorico)) {
+            if (c.dt && !out.has(c.dt)) out.set(c.dt, c);
+        }
+    }
+    return out;
+}
+
+/**
  * Veículos que a operação FAST atende: os pequenos. Lista FECHADA.
  *
  * Fora dela — Truck, Bitruck, qualquer carreta, Rodotrem, e o que ainda não
@@ -1533,6 +1558,8 @@ export interface ResultadoEnvio {
     ok?: true;
     /** Já estava enviada no banco — nada foi mandado de novo. */
     jaEnviado?: true;
+    /** Outro envio desta carga em andamento (reserva ativa): nada foi mandado. */
+    emAndamento?: true;
     erro?: string;
     /**
      * Deu certo, MAS com ressalva — hoje: planta sem cliente vinculado, então o
@@ -1543,28 +1570,6 @@ export interface ResultadoEnvio {
     aviso?: string;
 }
 
-/**
- * O estado de envio DA LINHA, lido do banco agora.
- *
- * É a pergunta que a tela não sabia fazer. Consultar antes de mandar é o que
- * impede o card duplicado depois de um F5, de outra aba ou de outra máquina —
- * casos em que o `useState` da tela está limpo e não sabe de nada.
- */
-async function envioAtual(cotacaoId: string): Promise<{ pipefy: boolean; ramper: boolean } | { erro: string }> {
-    const { data, error } = await supabase
-        .from('freight_calculations')
-        .select('pipefy_card_id, pipefy_sent_at, ramper_sent_at')
-        .eq('id', cotacaoId)
-        .maybeSingle();
-    if (error) return { erro: `Não consegui conferir se já foi enviada: ${error.message}` };
-    if (!data) return { erro: 'Cotação não encontrada — recarregue o histórico.' };
-    return {
-        // Card id OU data: o fluxo normal grava os dois, mas basta um para a
-        // carga já ter card lá. Exigir os dois deixaria passar duplicata.
-        pipefy: !!(data.pipefy_card_id || data.pipefy_sent_at),
-        ramper: !!data.ramper_sent_at,
-    };
-}
 
 /**
  * Manda a carga para o Pipefy e REGISTRA o envio.
@@ -1582,10 +1587,6 @@ async function envioAtual(cotacaoId: string): Promise<{ pipefy: boolean; ramper:
  * carga sem card, que é um estado pior de consertar.
  */
 export async function enviarCargaAoPipefy(c: CotacaoHistorico): Promise<ResultadoEnvio> {
-    const estado = await envioAtual(c.id);
-    if ('erro' in estado) return { erro: estado.erro };
-    if (estado.pipefy) return { ok: true, jaEnviado: true };
-
     // Sem origem não se monta card. O fallback óbvio seria ORIGEM_FIXA, e é
     // justamente ele que mandava carga de Imperatriz para o Pipefy como
     // Guarulhos — errado e calado. Recusar é pior de usar e melhor de confiar.
@@ -1593,6 +1594,10 @@ export async function enviarCargaAoPipefy(c: CotacaoHistorico): Promise<Resultad
         return { erro: 'Cotação sem origem gravada — não dá para montar o card. Recarregue o histórico.' };
     }
 
+    // RESERVA ATÔMICA (services/envioReserva.ts): só quem reserva chama a Edge.
+    // Substitui o "consulta, depois envia", que deixava passar dois envios
+    // simultâneos. Já enviada -> não manda e avisa; em andamento -> idem.
+    return enviarComReserva(c.id, 'pipefy', async () => {
     const quem = await clienteESolicitanteDoCard(c);
     const res = await createPipefyCard({
         // O veículo entra só para o TÍTULO (Fast leve x Mogi pesado). Nenhum outro
@@ -1629,23 +1634,15 @@ export async function enviarCargaAoPipefy(c: CotacaoHistorico): Promise<Resultad
         solicitanteId: quem.solicitanteId,
         observacoes: c.observacoes ?? undefined,
     });
-    if (res?.error) return { erro: res.error };
-
-    // O card existe. A gravação abaixo pode falhar — e se falhar, o histórico
-    // continuará oferecendo o botão. Por isso o erro diz o que aconteceu de
-    // verdade: o card FOI criado. Esconder isso faria o operador clicar de novo.
-    const { error } = await supabase
-        .from('freight_calculations')
-        .update({
-            pipefy_card_id: res.cardId ?? null,
-            pipefy_card_url: res.cardUrl ?? null,
-            pipefy_sent_at: new Date().toISOString(),
-        })
-        .eq('id', c.id);
-    if (error) {
-        return { erro: `Card criado no Pipefy, mas não consegui registrar o envio: ${error.message}. Não mande de novo.` };
-    }
-    return { ok: true, aviso: quem.aviso };
+    if (res?.error) return { ok: false, erro: res.error, limpo: falhaLimpa('pipefy', res.status, res.error) };
+    // O card existe. Quem grava (sent_at + sent_by, e solta a reserva) é o
+    // enviarComReserva; se a gravação falhar, ele avisa que o card FOI criado.
+    return {
+        ok: true,
+        campos: { pipefy_card_id: res.cardId ?? null, pipefy_card_url: res.cardUrl ?? null },
+        aviso: quem.aviso,
+    };
+    });
 }
 
 /**
@@ -1653,10 +1650,7 @@ export async function enviarCargaAoPipefy(c: CotacaoHistorico): Promise<Resultad
  * inclusive no limite de concorrência descrito lá.
  */
 export async function enviarCargaAoRamper(c: CotacaoHistorico): Promise<ResultadoEnvio> {
-    const estado = await envioAtual(c.id);
-    if ('erro' in estado) return { erro: estado.erro };
-    if (estado.ramper) return { ok: true, jaEnviado: true };
-
+    return enviarComReserva(c.id, 'ramper', async () => {
     const res = await createRamperCard({
         title: tituloCardRamper(c),
         value: c.valorRecebido ?? 0,
@@ -1666,7 +1660,7 @@ export async function enviarCargaAoRamper(c: CotacaoHistorico): Promise<Resultad
         documento: c.dt,
         responsavelEmail: undefined,
     });
-    if (res?.error) return { erro: res.error };
+    if (res?.error) return { ok: false, erro: res.error, limpo: falhaLimpa('ramper', res.status, res.error) };
 
     // O Ramper devolve o id em lugares diferentes conforme a rota da API. A
     // mesma leitura que o fluxo normal já faz — e o id é opcional: se não vier,
@@ -1677,15 +1671,6 @@ export async function enviarCargaAoRamper(c: CotacaoHistorico): Promise<Resultad
         ?? (cru?.data as Record<string, unknown> | undefined)?.id
         ?? null;
 
-    const { error } = await supabase
-        .from('freight_calculations')
-        .update({
-            ramper_sent_at: new Date().toISOString(),
-            ramper_opportunity_id: bruto ? String(bruto) : null,
-        })
-        .eq('id', c.id);
-    if (error) {
-        return { erro: `Card criado no Ramper, mas não consegui registrar o envio: ${error.message}. Não mande de novo.` };
-    }
-    return { ok: true };
+    return { ok: true, campos: { ramper_opportunity_id: bruto ? String(bruto) : null } };
+    });
 }
