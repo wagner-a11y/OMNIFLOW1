@@ -14,7 +14,8 @@
 //        erro LIMPO    -> (a Edge recusou, nada foi criado) solta a reserva na
 //                         hora: pode reenviar já;
 //        erro AMBÍGUO  -> (timeout, 5xx, sem resposta: PODE ter criado) mantém
-//                         a reserva, que expira em 5 min; master pode liberar.
+//                         a reserva. Pipefy: expira em 5 min. Ramper: NÃO
+//                         expira — só o master libera, depois de conferir.
 //
 // A lógica (enviarComReserva) recebe o acesso ao banco por parâmetro: o teste
 // usa uma porta em memória e prova que, com duas chamadas simultâneas, a Edge
@@ -82,7 +83,9 @@ export async function enviarComReserva(
     if (reserva === 'em_andamento') {
         return {
             emAndamento: true,
-            erro: `Já existe um envio desta carga ao ${NOME[destino]} em andamento (outra aba, outro usuário ou o lote). Nada foi mandado. Se travou, a reserva expira em 5 min ou o master libera.`,
+            erro: destino === 'ramper'
+                ? 'Envio desta carga ao Ramper em andamento ou travado. Nada foi mandado. Se travou, só o master libera, depois de conferir no Ramper.'
+                : 'Já existe um envio desta carga ao Pipefy em andamento (outra aba, outro usuário ou o lote). Nada foi mandado. Se travou, a reserva expira em 5 min ou o master libera.',
         };
     }
 
@@ -100,7 +103,10 @@ export async function enviarComReserva(
             return { erro: `${NOME[destino]} recusou: ${r.erro}. Nada foi criado — pode corrigir e reenviar.` };
         }
         return {
-            erro: `Sem confirmação do ${NOME[destino]} (${r.erro}). O card PODE ter sido criado: confira lá antes de reenviar. O envio fica travado por 5 min; o master pode liberar.`,
+            erro: destino === 'ramper'
+                // Ramper: a reserva NÃO expira (ver migrations_envio_reserva.sql).
+                ? `Sem confirmação do Ramper (${r.erro}). A oportunidade PODE ter sido criada. O envio fica TRAVADO até o master conferir no Ramper e clicar "liberar envio travado".`
+                : `Sem confirmação do Pipefy (${r.erro}). O card PODE ter sido criado: confira lá antes de reenviar. O envio fica travado por 5 min; o master pode liberar.`,
         };
     }
 

@@ -10,6 +10,10 @@
 -- Hora do SERVIDOR (now()), nunca do navegador: relógio de máquina errado não
 -- pode encurtar nem esticar os 5 minutos.
 --
+-- EXPIRAÇÃO: Pipefy expira em 5 min. Ramper NÃO expira: uma falha ambígua
+-- (5xx/timeout/sem resposta) deixa a carga travada até o master conferir no
+-- Ramper e liberar (liberar_envio). Erro LIMPO libera na hora, nos dois.
+--
 -- ADITIVO: colunas novas, nullable, sem default (não reescreve a tabela) e
 -- funções novas. Nada do que já é gravado muda.
 -- =====================================================================
@@ -26,7 +30,7 @@ ALTER TABLE public.freight_calculations
 COMMENT ON COLUMN public.freight_calculations.pipefy_envio_reservado_em IS 'Reserva atômica do envio ao Pipefy (expira em 5 min). Só quem reserva chama a Edge.';
 COMMENT ON COLUMN public.freight_calculations.pipefy_envio_reservado_por IS 'auth.uid() de quem reservou o envio ao Pipefy.';
 COMMENT ON COLUMN public.freight_calculations.pipefy_sent_by IS 'auth.uid() de quem enviou ao Pipefy (gravado junto com pipefy_sent_at).';
-COMMENT ON COLUMN public.freight_calculations.ramper_envio_reservado_em IS 'Reserva atômica do envio ao Ramper (expira em 5 min). Só quem reserva chama a Edge.';
+COMMENT ON COLUMN public.freight_calculations.ramper_envio_reservado_em IS 'Reserva atômica do envio ao Ramper. NÃO expira: só sai com erro limpo ou liberação do master. Só quem reserva chama a Edge.';
 COMMENT ON COLUMN public.freight_calculations.ramper_envio_reservado_por IS 'auth.uid() de quem reservou o envio ao Ramper.';
 COMMENT ON COLUMN public.freight_calculations.ramper_sent_by IS 'auth.uid() de quem enviou ao Ramper (gravado junto com ramper_sent_at).';
 
@@ -52,7 +56,10 @@ BEGIN
            SET ramper_envio_reservado_em = now(), ramper_envio_reservado_por = auth.uid()::text
          WHERE id = p_id
            AND ramper_sent_at IS NULL AND ramper_opportunity_id IS NULL
-           AND (ramper_envio_reservado_em IS NULL OR ramper_envio_reservado_em < now() - interval '5 minutes');
+           -- Ramper: reserva NÃO expira. A Edge pode dar 5xx/timeout tendo
+           -- criado a oportunidade, e o Ramper não tem consulta de duplicata
+           -- confiável aqui. Fica travada até o master conferir e liberar.
+           AND ramper_envio_reservado_em IS NULL;
     ELSE
         RAISE EXCEPTION 'destino inválido: %', p_destino;
     END IF;

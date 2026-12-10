@@ -49,11 +49,12 @@ const SeloEnvio: React.FC<Props> = ({ alvo, enviadoEm, enviadoPor, link, reserva
             </div>
         );
     }
-    const reservaAtiva = !!reservadoEm && Date.now() - new Date(reservadoEm).getTime() < RESERVA_MS;
+    // Pipefy: a reserva expira em 5 min. Ramper: não expira (só o master libera).
+    const reservaAtiva = !!reservadoEm && (alvo === 'ramper' || Date.now() - new Date(reservadoEm).getTime() < RESERVA_MS);
     return (
         <div className="flex flex-col items-start gap-0.5">
             <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
-                {reservaAtiva ? `⏳ ${NOME[alvo]} em andamento` : `${NOME[alvo]} pendente`}
+                {reservaAtiva ? (alvo === 'ramper' ? '🔒 Ramper travado — master confere e libera' : `⏳ ${NOME[alvo]} em andamento`) : `${NOME[alvo]} pendente`}
             </span>
             <button type="button" disabled={ocupado || reservaAtiva} onClick={onEnviar}
                 className="text-[10px] font-semibold text-white bg-[#1d6fb8] hover:bg-[#175a94] disabled:bg-[#e5e7eb] disabled:text-[#9ca3af] px-2 py-1 rounded transition-colors">

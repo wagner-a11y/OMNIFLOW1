@@ -21,7 +21,8 @@ function bancoFalso() {
             await pausa(1);
             const x = l(id)[d];
             if (x.enviadoEm) return 'ja_enviado';
-            if (x.reservadoEm && agora() - x.reservadoEm < 5 * 60 * 1000) return 'em_andamento';
+            // Pipefy expira em 5 min; Ramper NÃO expira (só o master libera).
+            if (x.reservadoEm && (d === 'ramper' || agora() - x.reservadoEm < 5 * 60 * 1000)) return 'em_andamento';
             x.reservadoEm = agora();
             return 'reservado';
         },
@@ -86,6 +87,27 @@ function bancoFalso() {
     // Exceção (sem resposta) também é ambígua.
     const r4 = await enviarComReserva('V', 'ramper', async () => { throw new Error('network'); }, porta);
     eq('exceção: mantém reserva', [!!r4.erro, !!linha('V').ramper.reservadoEm], [true, true]);
+}
+
+// ---------- 5b. RAMPER ambíguo: NÃO expira; só o master libera ----------
+{
+    const { porta, linha } = bancoFalso();
+    let chamadas = 0;
+    const r1 = await enviarComReserva('R', 'ramper', async () => { chamadas++; return { ok: false, erro: 'fetch failed', limpo: false }; }, porta);
+    eq('Ramper ambíguo: mensagem manda o master conferir', /TRAVADO até o master/.test(r1.erro ?? ''), true);
+    linha('R').ramper.reservadoEm = Date.now() - 6 * 60 * 1000;   // passou de 5 min
+    const r2 = await enviarComReserva('R', 'ramper', async () => { chamadas++; return { ok: true, campos: {} }; }, porta);
+    eq('Ramper ambíguo depois de 6 min: continua travado, Edge 1 vez', [!!r2.emAndamento, chamadas], [true, 1]);
+    const lote = await lancarPendentes([{ id: 'R', pipefyEnviado: true, ramperEnviado: false }],
+        (id, d) => enviarComReserva(id, d, async () => { chamadas++; return { ok: true, campos: {} }; }, porta));
+    eq('Ramper travado: o lote também não reenvia', [lote.enviadas, lote.erros.length, chamadas], [0, 1, 1]);
+    // Master confere no Ramper e libera -> aí sim pode enviar.
+    eq('master libera', await porta.liberar('R', 'ramper'), true);
+    const r3 = await enviarComReserva('R', 'ramper', async () => { chamadas++; return { ok: true, campos: {} }; }, porta);
+    eq('depois da liberação do master: envia', [r3.ok, chamadas], [true, 2]);
+    // Erro LIMPO do Ramper continua liberando na hora.
+    const r4 = await enviarComReserva('R2', 'ramper', async () => { chamadas++; return { ok: false, erro: 'Ramper /opportunities 422: {}', limpo: true }; }, porta);
+    eq('Ramper erro limpo: libera na hora', [!!r4.erro, linha('R2').ramper.reservadoEm], [true, null]);
 }
 
 // ---------- 6. card criado mas gravação falhou: avisa e NÃO solta ----------

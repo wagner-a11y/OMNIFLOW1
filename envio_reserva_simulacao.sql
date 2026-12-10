@@ -5,7 +5,7 @@
 --
 -- Mesmo padrão da simulação de RLS do bid: o SQL Editor só mostra o resultado
 -- do ÚLTIMO comando, então o último comando é um SELECT que devolve UMA LINHA
--- POR CASO (01 a 09), mais o total. Sem tabela temporária.
+-- POR CASO (01 a 10), mais o total. Sem tabela temporária.
 --
 -- NADA FICA GRAVADO: os casos rodam dentro de um bloco que termina num erro
 -- proposital (SIMULACAO_DESFEITA). O PL/pgSQL desfaz a subtransação inteira —
@@ -102,7 +102,7 @@ BEGIN
         SET LOCAL ROLE authenticated;
         txt := public.reservar_envio(id_teste, 'pipefy');
         RESET ROLE;
-        res := res || format('05) Reserva com mais de 5 min expira (reservado) ........ %s [%s]',
+        res := res || format('05) Pipefy: reserva com mais de 5 min expira ............ %s [%s]',
             CASE WHEN txt = 'reservado' THEN 'PASS' ELSE 'FALHOU' END, txt);
 
         -- ---- 06. Já enviado: ninguém reserva nem libera (nem master) ----
@@ -117,24 +117,38 @@ BEGIN
         res := res || format('06) Já enviado: não reserva nem libera (nem master) ...... %s [%s / %s]',
             CASE WHEN txt = 'ja_enviado' AND NOT ok THEN 'PASS (bloqueado)' ELSE 'FALHOU (duplicaria card!)' END, txt, ok);
 
-        -- ---- 07. Ramper: operador reserva, master força a liberação ----
+        -- ---- 07. Ramper: falha ambígua NÃO expira (nem depois de 5 min) ----
         PERFORM set_config('request.jwt.claims', json_build_object('sub', a::text, 'role', 'authenticated')::text, true);
         SET LOCAL ROLE authenticated;
         txt := public.reservar_envio(id_teste, 'ramper');
         RESET ROLE;
+        -- Simula a falha ambígua de 6 minutos atrás: a reserva ficou.
+        UPDATE public.freight_calculations SET ramper_envio_reservado_em = now() - interval '6 minutes' WHERE id = id_teste;
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', coalesce(b, m)::text, 'role', 'authenticated')::text, true);
+        SET LOCAL ROLE authenticated;
+        ok := (public.reservar_envio(id_teste, 'ramper') = 'em_andamento');
+        RESET ROLE;
+        res := res || format('07) Ramper travado não expira após 5 min ................ %s [1ª=%s]',
+            CASE WHEN txt = 'reservado' AND ok THEN 'PASS (bloqueado)' ELSE 'FALHOU (duplicaria oportunidade!)' END, txt);
+
+        -- ---- 08. Master confere no Ramper e libera; aí o envio volta ----
         PERFORM set_config('request.jwt.claims', json_build_object('sub', m::text, 'role', 'authenticated')::text, true);
         SET LOCAL ROLE authenticated;
         ok := public.liberar_envio(id_teste, 'ramper');
         RESET ROLE;
-        res := res || format('07) Ramper: operador reserva, master libera ............. %s [%s / %s]',
-            CASE WHEN txt = 'reservado' AND ok THEN 'PASS' ELSE 'FALHOU' END, txt, ok);
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', a::text, 'role', 'authenticated')::text, true);
+        SET LOCAL ROLE authenticated;
+        txt := public.reservar_envio(id_teste, 'ramper');
+        RESET ROLE;
+        res := res || format('08) Master libera o Ramper travado; reserva volta ........ %s [%s / %s]',
+            CASE WHEN ok AND txt = 'reservado' THEN 'PASS' ELSE 'FALHOU' END, ok, txt);
 
-        -- ---- 08. Linha do tempo: operador consegue chamar ----
+        -- ---- 09. Linha do tempo: operador consegue chamar ----
         PERFORM set_config('request.jwt.claims', json_build_object('sub', a::text, 'role', 'authenticated')::text, true);
         SET LOCAL ROLE authenticated;
         SELECT count(*) INTO n FROM public.linha_do_tempo_cotacao(id_teste);
         RESET ROLE;
-        res := res || format('08) Operador chama a linha do tempo ...................... PASS [%s evento(s)]', n);
+        res := res || format('09) Operador chama a linha do tempo ...................... PASS [%s evento(s)]', n);
 
         -- Desfaz TUDO o que os casos gravaram. As variáveis (res) ficam.
         RAISE EXCEPTION 'SIMULACAO_DESFEITA';
@@ -143,16 +157,16 @@ BEGIN
     END;
     RESET ROLE;
 
-    -- ---- 09. Nenhuma cotação real foi alterada (e a de teste sumiu) ----
+    -- ---- 10. Nenhuma cotação real foi alterada (e a de teste sumiu) ----
     SELECT md5(coalesce(string_agg(concat_ws('|', id, pipefy_card_id, pipefy_sent_at, ramper_sent_at, ramper_opportunity_id,
                                              pipefy_envio_reservado_em, ramper_envio_reservado_em), ',' ORDER BY id), ''))
       INTO assinatura_depois
       FROM public.freight_calculations WHERE id NOT LIKE 'SIM-%';
     SELECT count(*) INTO n FROM public.freight_calculations WHERE id = id_teste;
-    res := res || format('09) Nenhuma cotação real alterada; teste desfeito ........ %s [cotação de teste restante: %s]',
+    res := res || format('10) Nenhuma cotação real alterada; teste desfeito ........ %s [cotação de teste restante: %s]',
         CASE WHEN assinatura_antes = assinatura_depois AND n = 0 THEN 'PASS' ELSE 'FALHOU' END, n);
 
-    res := res || format('TOTAL: %s PASS, %s FALHOU, %s PULADO (de 9 casos)',
+    res := res || format('TOTAL: %s PASS, %s FALHOU, %s PULADO (de 10 casos)',
         (SELECT count(*) FROM unnest(res) x WHERE x ~ '^[0-9]{2}\)' AND x LIKE '%PASS%'),
         (SELECT count(*) FROM unnest(res) x WHERE x ~ '^[0-9]{2}\)' AND x LIKE '%FALHOU%' AND x NOT LIKE '%PASS%'),
         (SELECT count(*) FROM unnest(res) x WHERE x ~ '^[0-9]{2}\)' AND x LIKE '%PULADO%'));
