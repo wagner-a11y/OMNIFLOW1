@@ -44,6 +44,8 @@ const PHASE_PADRAO = '339926927';           // "Cotações Fechadas"
 const DESTINO_POR_OPERACAO: Record<string, { pipe: string; phase: string }> = {
   // Pipe próprio do Fast Delivery: "Fretes - Suzano Fast".
   FAST_DELIVERY: { pipe: '307341584', phase: '344236205' },
+  // Suzano Fast Cariacica: espelho do Fast, MESMO pipe e MESMA fase.
+  FAST_CARIACICA: { pipe: '307341584', phase: '344236205' },
   // DEMAIS_PLANTAS não entra aqui de propósito: continua no Pipe padrão.
 };
 

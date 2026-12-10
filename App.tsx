@@ -30,7 +30,7 @@ const ICONES_MENU: Record<string, any> = {
     'acoes-comercial': Layers, 'contato-diario': UserCheck, 'cd-cobranca': PieChart,
     'cd-registro': FileText, negocios: Activity, 'painel-tv': Tv,
     tracking: Activity, 'fast-delivery': Zap, 'bid-lote': Scale,
-    'importar-suzano': Layers, 'suzano-plantas': Factory, 'demais-plantas': Package,
+    'importar-suzano': Layers, 'suzano-plantas': Factory, 'demais-plantas': Package, 'fast-cariacica': Zap,
     'cadastro-motorista': IdCard, 'cadastro-proprietario': UserCheck,
     'cadastro-veiculo': Truck, 'cadastro-conjunto': Link2,
     emergencia: AlertTriangle, 'config-sistema': Wrench, 'trocar-senha': Lock,
@@ -96,6 +96,7 @@ import CadastroMotorista from './components/CadastroMotorista';
 import CadastroVeiculo from './components/CadastroVeiculo';
 import CadastroConjunto from './components/CadastroConjunto';
 import FastDelivery from './components/FastDelivery';
+import FastCariacica from './components/FastCariacica';
 import PlantasSuzano from './components/PlantasSuzano';
 import DemaisPlantas from './components/DemaisPlantas';
 import { normalizar, resolverMunicipio } from './utils/municipios';
@@ -274,7 +275,7 @@ const App: React.FC = () => {
     // Só o setter é usado: o valor alimenta o banco, não a tela.
     const [, setSpotStats] = useState({ simulated: 0, converted: 0 });
 
-    const [activeTab, setActiveTab] = useState<'new' | 'history' | 'dashboard' | 'crm' | 'tracking' | 'trash' | 'prospeccao' | 'contato-diario' | 'cd-registro' | 'cd-cobranca' | 'negocios' | 'cadastro-motorista' | 'cadastro-proprietario' | 'cadastro-veiculo' | 'cadastro-conjunto' | 'fast-delivery' | 'suzano-plantas' | 'demais-plantas' | 'gmail-intake' | 'bid-lote'>('dashboard');
+    const [activeTab, setActiveTab] = useState<'new' | 'history' | 'dashboard' | 'crm' | 'tracking' | 'trash' | 'prospeccao' | 'contato-diario' | 'cd-registro' | 'cd-cobranca' | 'negocios' | 'cadastro-motorista' | 'cadastro-proprietario' | 'cadastro-veiculo' | 'cadastro-conjunto' | 'fast-delivery' | 'fast-cariacica' | 'suzano-plantas' | 'demais-plantas' | 'gmail-intake' | 'bid-lote'>('dashboard');
     // Seções da barra lateral. Mapa vazio = TODAS recolhidas, que é como a tela nasce.
     // A mesma chave serve pro subgrupo "Ações do Comercial" dentro de Comercial.
     const [secoesAbertas, setSecoesAbertas] = useState<Record<string, boolean>>({});
@@ -2889,6 +2890,7 @@ Disponibilidade: ${disponibilidade}`;
                                         activeTab === 'fast-delivery' ? 'Fast Delivery · Prévia' :
                                         activeTab === 'suzano-plantas' ? 'Plantas da Suzano · Origem' :
                                         activeTab === 'demais-plantas' ? 'Demais Plantas · Prévia' :
+                                        activeTab === 'fast-cariacica' ? 'Suzano Fast Cariacica · Prévia' :
                                         activeTab === 'bid-lote' ? 'Bid em Lote · estudo de precificação' :
                                             activeTab === 'new' ? 'Nova Cotação' : 'Histórico'}
                     </h2>
@@ -2967,6 +2969,17 @@ Disponibilidade: ${disponibilidade}`;
                             // A tela grava direto no banco; sem isto a lista de
                             // cotações só mostraria o lote novo depois de recarregar
                             // a página, e parecia que nada tinha sido criado.
+                            aoGravar={async () => setHistory(await getFreightCalculations())}
+                        />
+                    )}
+
+                    {/* Suzano Fast Cariacica: a mesma tela do Fast, com a
+                        modalidade de Cariacica (origem e tabela de preço próprias). */}
+                    {activeTab === 'fast-cariacica' && (
+                        <FastCariacica
+                            marginThreshold={marginThreshold}
+                            autor={{ id: currentUser.id, name: currentUser.name }}
+                            ehMaster={currentUser.role === 'master'}
                             aoGravar={async () => setHistory(await getFreightCalculations())}
                         />
                     )}

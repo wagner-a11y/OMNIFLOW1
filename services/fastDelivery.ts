@@ -25,6 +25,25 @@ import { carregarPlantas, plantaPorOrigem } from './suzanoPlanta';
 /** Origem da operação. Fixa: todo frete Fast Delivery sai de Guarulhos. */
 export const ORIGEM_FIXA = 'GUARULHOS';
 
+// ----------------------------------------------------------------------------
+// MODALIDADE: SP (Guarulhos) e Cariacica usam o MESMO parser, a MESMA prévia e
+// a MESMA gravação. O que muda entre elas é só isto: o marcador da operação e a
+// origem — que também escopa a tabela de preço (fast_delivery_destino tem
+// chave única origem + destino). Os padrões abaixo são o FAST SP de sempre.
+// ----------------------------------------------------------------------------
+
+/** Marcador da modalidade Cariacica. Separa do SP no histórico e nos números. */
+export const OPERACAO_FAST_CARIACICA = 'FAST_CARIACICA';
+/** Origem fixa da modalidade Cariacica. Escopa a tabela de preço. */
+export const ORIGEM_CARIACICA = 'CARIACICA';
+/** Título do card no Pipefy para TODA carga de Cariacica. */
+export const TITULO_CARD_CARIACICA = 'Suzano Fast Cariacica';
+
+export interface ModalidadeFast {
+    operacao: string;
+    origem: string;
+}
+
 /**
  * Nomes de coluna aceitos no Excel do OTM, por campo. O cabeçalho vem nomeado,
  * mas exportação de planilha muda acentuação e maiúscula com facilidade — a
@@ -219,10 +238,15 @@ export interface ApoioFastDelivery {
     destinos: Set<string>;
 }
 
-export async function carregarApoio(): Promise<ApoioFastDelivery> {
+/**
+ * @param origem escopa a tabela de preço. O padrão é GUARULHOS: é a TRAVA que
+ *   impede o FAST SP de casar preço de Cariacica pelo mesmo destino (a chave
+ *   do mapa de preços é "DESTINO|VEICULO", sem origem).
+ */
+export async function carregarApoio(origem: string = ORIGEM_FIXA): Promise<ApoioFastDelivery> {
     const [eq, pr, cap, cfg] = await Promise.all([
         supabase.from('fast_delivery_equipamento').select('codigo_otm, tipo_veiculo, carroceria'),
-        supabase.from('fast_delivery_tabela').select('destino, tipo_veiculo, nosso_frete, a_pagar, sobra, km, pedagio'),
+        supabase.from('fast_delivery_tabela').select('destino, tipo_veiculo, nosso_frete, a_pagar, sobra, km, pedagio').eq('origem', origem),
         supabase.from('fast_delivery_capacidade').select('tipo_veiculo, capacidade_m3'),
         supabase.from('fast_delivery_config').select('chave, valor').eq('chave', 'limiar_volume_alerta').maybeSingle(),
     ]);
@@ -645,11 +669,22 @@ export function campo(l: Record<string, unknown>, mapa: Record<string, string>, 
 }
 
 /** Lê o .xlsx e monta a prévia. Não grava nada. */
-export function lerExcelOtm(buffer: ArrayBuffer, apoio: ApoioFastDelivery): ResultadoLeitura {
+export function lerExcelOtm(
+    buffer: ArrayBuffer,
+    apoio: ApoioFastDelivery,
+    /**
+     * Quais linhas do Excel entram na prévia (por exemplo, só as da planta de
+     * Cariacica). Sem filtro, entram todas — é o FAST SP de sempre. A linha do
+     * Excel (`linhaExcel`) segue sendo a do arquivo, filtrada ou não.
+     */
+    manterLinha?: (bruto: Record<string, unknown>) => boolean,
+): ResultadoLeitura {
     const { bruto, mapa, faltando } = abrirPlanilhaOtm(buffer);
     if (!bruto.length) return { linhas: [], colunasFaltando: [], totalLinhas: 0 };
 
-    const linhas = bruto.map((l, i) => {
+    // O índice é o do ARQUIVO: a linha 14 do Excel continua sendo a 14 depois do filtro.
+    const mantidas = bruto.map((l, i) => ({ l, i })).filter(({ l }) => !manterLinha || manterLinha(l));
+    const linhas = mantidas.map(({ l, i }) => {
         const pendencias: LinhaPrevia['pendencias'] = [];
 
         const base = camposBasicos(l, mapa, i);
@@ -1156,6 +1191,8 @@ export interface ResultadoCotacao {
 export async function criarCotacoesFastDelivery(
     linhas: LinhaPrevia[],
     autor: { id?: string; name?: string },
+    /** Padrão = FAST SP (Guarulhos). Cariacica passa a dela. */
+    modalidade: ModalidadeFast = { operacao: OPERACAO, origem: ORIGEM_FIXA },
 ): Promise<ResultadoCotacao[]> {
     const prontas = linhas.filter(l => !l.pendencias.length);
     const jaTem = await dtsJaLancadas(prontas.map(l => l.referencia));
@@ -1181,7 +1218,7 @@ export async function criarCotacoesFastDelivery(
             id,
             proposta,
             dt: l.referencia,
-            origem: ORIGEM_FIXA,
+            origem: modalidade.origem,
             destino: `${l.cidadeOriginal}${l.uf ? `/${l.uf}` : ''}`,
             clienteLocal: l.cliente,
             tipoVeiculo: l.tipoVeiculo,
@@ -1196,7 +1233,7 @@ export async function criarCotacoesFastDelivery(
             km: l.km,
             margem: l.margem,
             margemPercent: l.margemPercent,
-            operacao: OPERACAO,
+            operacao: modalidade.operacao,
             autor,
         });
 
@@ -1414,6 +1451,8 @@ function normalizarNomeVeiculo(v: string | null | undefined): string {
  * seguem iguais — quem decide o Pipe é a Edge Function, pela `operacao`.
  */
 export function tituloCardPipefy(operacao: string, tipoVeiculo?: string | null): string {
+    // Cariacica: um título só, para toda carga (sem a regra leve/pesado do SP).
+    if (operacao === OPERACAO_FAST_CARIACICA) return TITULO_CARD_CARIACICA;
     if (operacao !== OPERACAO) return '';
     return FAST_VEICULOS_LEVES.has(normalizarNomeVeiculo(tipoVeiculo))
         ? 'Suzano Fast'
@@ -1459,7 +1498,8 @@ export async function clienteESolicitanteDoCard(
     solicitante?: string; solicitanteId?: string;
     aviso?: string;
 }> {
-    if (c.operacao === OPERACAO) {
+    // Cariacica é espelho do Fast: mesmo pipe, mesmo cliente e solicitante.
+    if (c.operacao === OPERACAO || c.operacao === OPERACAO_FAST_CARIACICA) {
         const id = await clientePipefyId();
         return {
             cliente: 'Suzano Fast',
