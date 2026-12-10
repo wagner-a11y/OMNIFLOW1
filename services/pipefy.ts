@@ -86,13 +86,16 @@ export const getPipefyBoard = async (): Promise<PipefyBoardCard[] | null> => {
 
 export const createPipefyCard = async (
     payload: PipefyCardPayload
-): Promise<{ ok?: boolean; cardId?: string; cardUrl?: string; title?: string; dryRun?: boolean; fields_attributes?: any[]; error?: string }> => {
+): Promise<{ ok?: boolean; cardId?: string; cardUrl?: string; title?: string; dryRun?: boolean; fields_attributes?: any[]; error?: string; status?: number }> => {
     try {
         const { data, error } = await supabase.functions.invoke('pipefy-create-card', { body: payload });
         if (error) {
             let msg = error.message;
             try { const b = await (error as any).context?.json?.(); if (b?.error) msg = b.error; } catch { /* noop */ }
-            return { error: msg };
+            // Status HTTP da Edge: é o que diz se a falha foi LIMPA (4xx, nada
+            // criado) ou ambígua (5xx/sem resposta). A reserva de envio usa isto.
+            const status = (error as { context?: { status?: number } }).context?.status;
+            return { error: msg, status };
         }
         if (data?.error) return { error: data.error };
         return data;

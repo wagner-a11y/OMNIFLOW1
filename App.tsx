@@ -97,6 +97,7 @@ import CadastroVeiculo from './components/CadastroVeiculo';
 import CadastroConjunto from './components/CadastroConjunto';
 import FastDelivery from './components/FastDelivery';
 import FastCariacica from './components/FastCariacica';
+import LinhaDoTempoCotacao from './components/LinhaDoTempoCotacao';
 import PlantasSuzano from './components/PlantasSuzano';
 import DemaisPlantas from './components/DemaisPlantas';
 import { normalizar, resolverMunicipio } from './utils/municipios';
@@ -477,7 +478,8 @@ const App: React.FC = () => {
     // Modal do histórico de auditoria (só master): cotação alvo + registros carregados.
     const [auditQuote, setAuditQuote] = useState<FreightCalculation | null>(null);
     const [auditLog, setAuditLog] = useState<AlteracaoCotacao[] | null>(null);
-    const abrirAuditoria = async (q: FreightCalculation) => { setAuditQuote(q); setAuditLog(null); setAuditLog(await getAlteracoes(q.id)); };
+    // Linha do tempo de ações: todos. Trilha campo a campo: só master (nem é buscada para operador).
+    const abrirAuditoria = async (q: FreightCalculation) => { setAuditQuote(q); setAuditLog(null); setAuditLog(ehMaster ? await getAlteracoes(q.id) : []); };
 
     // Importar Solicitação (leitura inteligente via Gemini)
     const [showImportModal, setShowImportModal] = useState(false);
@@ -4723,12 +4725,11 @@ Disponibilidade: ${disponibilidade}`;
                                                 <button onClick={() => duplicateQuote(h)} title="Duplicar como nova cotação" className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg">
                                                     <CopyPlus className="w-4 h-4" />
                                                 </button>
-                                                {/* Histórico de alterações (auditoria): só master. Abre modal com quem mexeu e o antes/depois. */}
-                                                {currentUser.role === 'master' && (
-                                                    <button onClick={() => abrirAuditoria(h)} title="Histórico de alterações" className="p-2 text-[#6b7280] hover:bg-[#f9fafb] rounded-lg">
-                                                        <Clock className="w-4 h-4" />
-                                                    </button>
-                                                )}
+                                                {/* Histórico da cotação: a linha do tempo de AÇÕES (quem deu entrada,
+                                                    editou, enviou) é de todos; o antes/depois campo a campo, só master. */}
+                                                <button onClick={() => abrirAuditoria(h)} title="Histórico da cotação" className="p-2 text-[#6b7280] hover:bg-[#f9fafb] rounded-lg">
+                                                    <Clock className="w-4 h-4" />
+                                                </button>
                                                 {/* Apagar (soft delete/lixeira): master apaga qualquer uma; operador só as PRÓPRIAS e
                                                     NÃO-Ganha (Ganha = Pipefy/faturamento, só master). O guard na função é a trava real. */}
                                                 {(currentUser.role === 'master' || (h.status !== 'won' && h.createdBy === currentUser.id)) && (
@@ -4848,12 +4849,18 @@ Disponibilidade: ${disponibilidade}`;
                         <div className="flex items-center gap-3 p-6 border-b border-[#f3f4f6]">
                             <Clock className="w-5 h-5 text-[#1d6fb8]" />
                             <div className="flex-1">
-                                <h3 className="text-lg font-semibold text-[#111827]">Histórico de alterações</h3>
+                                <h3 className="text-lg font-semibold text-[#111827]">Histórico da cotação</h3>
                                 <p className="text-xs text-[#6b7280]">{auditQuote.proposalNumber} · {(auditQuote.origin || '—').split(',')[0]} → {(auditQuote.destination || '—').split(',')[0]}</p>
                             </div>
                             <button onClick={() => { setAuditQuote(null); setAuditLog(null); }} className="p-1.5 text-[#6b7280] hover:bg-[#f9fafb] rounded-lg"><X className="w-4 h-4" /></button>
                         </div>
                         <div className="p-6 overflow-y-auto space-y-4">
+                            <div>
+                                <p className="text-[10px] font-medium uppercase tracking-widest text-[#6b7280] mb-3">Linha do tempo</p>
+                                <LinhaDoTempoCotacao cotacaoId={auditQuote.id} />
+                            </div>
+                            {ehMaster && (<>
+                            <p className="text-[10px] font-medium uppercase tracking-widest text-[#6b7280] pt-3 border-t border-[#f3f4f6]">Alterações campo a campo (só master)</p>
                             {auditLog === null ? (
                                 <p className="text-sm text-[#6b7280]">Carregando…</p>
                             ) : auditLog.length === 0 ? (
@@ -4873,14 +4880,15 @@ Disponibilidade: ${disponibilidade}`;
                                         {a.mudancas.map((c, i) => (
                                             <div key={i} className="text-xs flex flex-wrap items-center gap-2">
                                                 <span className="font-medium text-[#6b7280] w-32 shrink-0">{c.label}</span>
-                                                <span className="text-red-600 line-through">{String(c.de)}</span>
+                                                <span className="text-red-600 line-through">{String(c.de ?? '—')}</span>
                                                 <ArrowRight className="w-3 h-3 text-[#9ca3af]" />
-                                                <span className="text-emerald-700 font-medium">{String(c.para)}</span>
+                                                <span className="text-emerald-700 font-medium">{String(c.para ?? '—')}</span>
                                             </div>
                                         ))}
                                     </div>
                                 </div>
                             ))}
+                            </>)}
                         </div>
                     </div>
                 </div>

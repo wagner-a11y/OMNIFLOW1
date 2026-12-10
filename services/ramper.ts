@@ -23,7 +23,10 @@ export const createRamperCard = async (payload: {
             // supabase.functions.invoke devolve só "non-2xx status code"; lê o erro real do corpo.
             let msg = error.message;
             try { const b = await (error as any).context?.json?.(); if (b?.error) msg = b.error; } catch { /* noop */ }
-            return { error: msg };
+            // Status HTTP da Edge: é o que diz se a falha foi LIMPA (4xx, nada
+            // criado) ou ambígua (5xx/sem resposta). A reserva de envio usa isto.
+            const status = (error as { context?: { status?: number } }).context?.status;
+            return { error: msg, status };
         }
         if (data?.error) return { error: data.error };
         return data;
