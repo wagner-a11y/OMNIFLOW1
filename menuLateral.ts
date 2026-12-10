@@ -111,6 +111,8 @@ export function montarMenu(ctx: ContextoMenu): { secoes: SecaoMenu[]; soltos: It
                     label: 'Importar Cargas Suzano',
                     filhos: [
                         { id: 'fast-delivery', label: 'Fast' },
+                        // Espelho do Fast com origem Cariacica (operação FAST_CARIACICA).
+                        { id: 'fast-cariacica', label: 'Fast Cariacica' },
                         // Origem das Demais Plantas. Todos VEEM (o operador
                         // precisa saber de onde a carga sai); só master
                         // cadastra, e a trava é a RLS.

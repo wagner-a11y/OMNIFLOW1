@@ -14,6 +14,7 @@ import {
     // "A pagar" à mão quando o destino não está na tabela de preço — o mesmo
     // par (definir + converter texto) que as Demais Plantas já usavam.
     definirValorManualFast, numero,
+    type ModalidadeFast,
 } from '../services/fastDelivery';
 import HistoricoSuzano from './HistoricoSuzano';
 
@@ -41,7 +42,22 @@ interface Props {
     ehMaster?: boolean;
     /** Recarrega a lista de cotações do App depois do lote. */
     aoGravar?: () => Promise<void> | void;
+    /**
+     * Operação + origem. Sem isto é o FAST SP de sempre (FAST_DELIVERY,
+     * GUARULHOS). Cariacica passa { FAST_CARIACICA, CARIACICA }: a mesma tela,
+     * o mesmo parser, a tabela de preço e a gravação escopadas pela origem.
+     */
+    modalidade?: ModalidadeFast;
+    /** Título da tela. Padrão: o do FAST SP. */
+    titulo?: string;
+    /**
+     * Separa as linhas que entram na prévia (Cariacica: só as da planta dela).
+     * Sem isto entram todas, como no FAST SP.
+     */
+    filtrarLinhas?: (buffer: ArrayBuffer) => Promise<{ manterLinha?: (bruto: Record<string, unknown>) => boolean; aviso: string | null }>;
 }
+
+const MODALIDADE_SP: ModalidadeFast = { operacao: OPERACAO, origem: ORIGEM_FIXA };
 
 /** Estado de envio de uma linha já gravada, por destino de integração. */
 type EstadoEnvio = { enviando?: boolean; enviado?: boolean; erro?: string };
@@ -64,7 +80,11 @@ const CORES = {
     neutro: 'text-[#9ca3af]',
 } as const;
 
-const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMaster }) => {
+const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMaster, modalidade = MODALIDADE_SP, titulo = 'Fast Delivery — prévia', filtrarLinhas }) => {
+    /** Aviso da separação de linhas por planta (só quando há filtro). */
+    const [avisoFiltro, setAvisoFiltro] = useState<string | null>(null);
+    /** Filtro da planilha atual, guardado para o reprocessamento após classificar. */
+    const filtroRef = useRef<((bruto: Record<string, unknown>) => boolean) | undefined>(undefined);
     const [apoio, setApoio] = useState<ApoioFastDelivery | null>(null);
     const [linhas, setLinhas] = useState<LinhaPrevia[] | null>(null);
     const [colunasFaltando, setColunasFaltando] = useState<string[]>([]);
@@ -148,7 +168,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
      */
     useEffect(() => {
         let vivo = true;
-        carregarApoio().then(a => { if (vivo) setApoio(p => p ?? a); }).catch(() => {});
+        carregarApoio(modalidade.origem).then(a => { if (vivo) setApoio(p => p ?? a); }).catch(() => {});
         return () => { vivo = false; };
     }, []);
 
@@ -199,13 +219,16 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
         const file = e.target.files?.[0];
         if (!file) return;
         // Rascunhos vão junto: planilha nova, nenhum resto da anterior.
-        setLendo(true); setErro(null); setLinhas(null); setDigitando({}); setArquivo(file.name);
+        setLendo(true); setErro(null); setLinhas(null); setDigitando({}); setArquivo(file.name); setAvisoFiltro(null);
         try {
-            const a = apoio ?? await carregarApoio();
+            const a = apoio ?? await carregarApoio(modalidade.origem);
             if (!apoio) setApoio(a);
             const buffer = await file.arrayBuffer();
             bufferRef.current = buffer;
-            const r = lerExcelOtm(buffer, a);
+            const filtro = filtrarLinhas ? await filtrarLinhas(buffer) : null;
+            filtroRef.current = filtro?.manterLinha;
+            setAvisoFiltro(filtro?.aviso ?? null);
+            const r = lerExcelOtm(buffer, a, filtro?.manterLinha);
             if (!r.totalLinhas) { setErro('A planilha não tem linhas de dados.'); return; }
             // Consulta as DTs já lançadas AQUI, no upload: descobrir isso só na
             // hora de gravar seria tarde para quem ainda está decidindo.
@@ -236,10 +259,10 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
             const r = await classificarEquipamento(classificando, tipoEscolhido, carroceriaEscolhida, apoio);
             if (r.error) { setErroTipo(r.error); return; }
 
-            const novoApoio = await carregarApoio();
+            const novoApoio = await carregarApoio(modalidade.origem);
             setApoio(novoApoio);
             if (bufferRef.current) {
-                const rel = lerExcelOtm(bufferRef.current, novoApoio);
+                const rel = lerExcelOtm(bufferRef.current, novoApoio, filtroRef.current);
                 setLinhas(await marcarJaLancadas(rel.linhas));
                 setColunasFaltando(rel.colunasFaltando);
             }
@@ -254,7 +277,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     const gravar = async () => {
         setConfirmando(false); setGravando(true); setErroGravacao(null);
         try {
-            const r = await criarCotacoesFastDelivery(prontas, autor);
+            const r = await criarCotacoesFastDelivery(prontas, autor, modalidade);
             setResultados(r);
             // Sem isto, a lista de cotações do OmniFlow continuaria mostrando o
             // estado anterior e o operador acharia que nada foi criado.
@@ -286,9 +309,9 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
         dt: l.referencia,
         criadaEm: Date.now(),
         // A origem do Fast é o OPL de Guarulhos, e é isso que a cotação grava.
-        origem: ORIGEM_FIXA,
+        origem: modalidade.origem,
         destino: `${l.cidadeOriginal}${l.uf ? `/${l.uf}` : ''}`,
-        operacao: OPERACAO,
+        operacao: modalidade.operacao,
         cliente: l.cliente,
         tipoVeiculo: l.tipoVeiculo,
         carroceria: l.carroceriaEfetiva,
@@ -354,7 +377,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
     const criarUma = async (l: LinhaPrevia) => {
         setCriandoUma(p => ({ ...p, [l.referencia]: true }));
         try {
-            const r = await criarCotacoesFastDelivery([l], autor);
+            const r = await criarCotacoesFastDelivery([l], autor, modalidade);
             setResultados(p => [...(p ?? []).filter(x => x.dt !== l.referencia), ...r]);
             if (r.some(x => x.ok && !x.jaExistia)) await aoGravar?.();
         } finally {
@@ -561,9 +584,9 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
             <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-[#1d6fb8] rounded-lg text-white"><Zap className="w-5 h-5" strokeWidth={1.75} /></div>
                 <div>
-                    <h2 className="text-lg font-medium text-[#111827]">Fast Delivery — prévia</h2>
+                    <h2 className="text-lg font-medium text-[#111827]">{titulo}</h2>
                     <p className="text-sm font-normal text-[#6b7280]">
-                        Suba o Excel do OTM. Origem sempre {ORIGEM_FIXA}; o valor a pagar vem da tabela de preço.
+                        Suba o Excel do OTM. Origem sempre {modalidade.origem}; o valor a pagar vem da tabela de preço.
                     </p>
                 </div>
             </div>
@@ -616,6 +639,13 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                 </div>
             )}
 
+            {/* Separação por planta (Cariacica): quantas linhas ficaram de fora e por quê. */}
+            {avisoFiltro && (
+                <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-4 py-3 text-xs">
+                    <Info className="w-4 h-4 mt-0.5 shrink-0" strokeWidth={1.75} />
+                    <span>{avisoFiltro}</span>
+                </div>
+            )}
             {!!colunasFaltando.length && (
                 <div className="bg-amber-50 border border-amber-300 text-amber-900 px-6 py-3 rounded-xl flex items-start gap-3">
                     <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" strokeWidth={1.75} />
@@ -961,7 +991,7 @@ const FastDelivery: React.FC<Props> = ({ marginThreshold, autor, aoGravar, ehMas
                 pela operação. A tela nova não copiou esta tabela: usa esta. */}
             {aba === 'historico' && (
                 <HistoricoSuzano
-                    operacao={OPERACAO}
+                    operacao={modalidade.operacao}
                     marginThreshold={marginThreshold}
                     recarregarEm={recargaHistorico}
                 />
