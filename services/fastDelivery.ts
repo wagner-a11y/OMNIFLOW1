@@ -39,6 +39,13 @@ export const OPERACAO_FAST_CARIACICA = 'FAST_CARIACICA';
 export const ORIGEM_CARIACICA = 'CARIACICA';
 /** Título do card no Pipefy para TODA carga de Cariacica. */
 export const TITULO_CARD_CARIACICA = 'Suzano Fast Cariacica';
+/**
+ * Registro "Suzano Fast Cariacica" na tabela Clientes do Pipefy.
+ * O pipe "Fretes - Suzano Fast" põe no card o nome do campo Cliente, não o
+ * título enviado. Sem isto, a carga de Cariacica nascia ligada a "Suzano Fast".
+ * Id lido pela busca de clientes da Edge (só leitura) em 11/12/2026.
+ */
+export const CLIENTE_PIPEFY_ID_CARIACICA = '1489933545';
 
 export interface ModalidadeFast {
     operacao: string;
@@ -1523,8 +1530,17 @@ export async function clienteESolicitanteDoCard(
     solicitante?: string; solicitanteId?: string;
     aviso?: string;
 }> {
-    // Cariacica é espelho do Fast: mesmo pipe, mesmo cliente e solicitante.
-    if (c.operacao === OPERACAO || c.operacao === OPERACAO_FAST_CARIACICA) {
+    // Cariacica: mesmo pipe e mesmo solicitante do Fast, mas Cliente PRÓPRIO.
+    // É o Cliente que vira o nome do card no pipe. Vem ANTES do ramo do SP.
+    if (c.operacao === OPERACAO_FAST_CARIACICA) {
+        return {
+            cliente: TITULO_CARD_CARIACICA,
+            clienteId: CLIENTE_PIPEFY_ID_CARIACICA,
+            solicitante: SOLICITANTE_FIXO,
+            solicitanteId: SOLICITANTE_PIPEFY_ID,
+        };
+    }
+    if (c.operacao === OPERACAO) {
         const id = await clientePipefyId();
         return {
             cliente: 'Suzano Fast',
