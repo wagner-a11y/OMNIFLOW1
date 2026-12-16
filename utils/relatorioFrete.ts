@@ -27,6 +27,11 @@ export interface DadosRelatorioFrete {
     seguro: number;
     /** Margem líquida em R$ (já descontados impostos, comissão e antecipação). */
     margemLiquida: number;
+    /**
+     * true = o número acima é o SPREAD BRUTO (preço − custo), como no FAST e nas
+     * Demais Plantas, que não gravam impostos. Só troca o rótulo; o valor é o mesmo.
+     */
+    margemEhSpread?: boolean;
     /** epoch ms, ISO ou Date. */
     dataCotacao: number | string | Date;
 }
@@ -63,7 +68,7 @@ export function textoRelatorioFrete(d: DadosRelatorioFrete): string {
         linhaPiso,
         `Pedágio: ${brl(d.pedagio)}`,
         `Seguro: ${brl(d.seguro)}`,
-        `Margem líquida: ${brl(d.margemLiquida)}${margemPct}`,
+        `${d.margemEhSpread ? 'Margem (spread tabelado, sem impostos)' : 'Margem líquida'}: ${brl(d.margemLiquida)}${margemPct}`,
         `Data da cotação: ${dataBr(d.dataCotacao)}`,
     ].join('\n');
 }

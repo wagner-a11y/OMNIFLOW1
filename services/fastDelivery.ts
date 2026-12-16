@@ -1681,6 +1681,8 @@ export function notaRamperSuzano(c: CotacaoHistorico): string {
         pedagio: 0,
         seguro: 0,
         margemLiquida: c.margem ?? preco - custo,
+        // Spread bruto: aqui não há impostos gravados para descontar.
+        margemEhSpread: true,
         dataCotacao: c.criadaEm || Date.now(),
     });
 }

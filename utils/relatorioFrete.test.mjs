@@ -59,6 +59,8 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
     });
     eq('tabelado ignora piso', t.includes('R$ 999'), false);
     eq('tabelado: linha', t.includes('Tabelado — sem piso ANTT'), true);
+    // Cotação normal no modo tabelado calcula a líquida de verdade: rótulo não muda.
+    eq('normal tabelado segue "Margem líquida"', t.includes('Margem líquida: R$ 150,00'), true);
 }
 
 // ---------- FAST (pelo envio real ao Ramper) ----------
@@ -80,7 +82,7 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
         'Tabelado — sem piso ANTT',
         'Pedágio: R$ 0,00',
         'Seguro: R$ 0,00',
-        'Margem líquida: R$ 980,00 (47,1%)',
+        'Margem (spread tabelado, sem impostos): R$ 980,00 (47,1%)',
         'Data da cotação: 12/03/2026',
     ].join('\n'));
     console.log('--- FAST ---\n' + t);
