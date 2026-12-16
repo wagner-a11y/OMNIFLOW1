@@ -16,6 +16,8 @@ export const createRamperCard = async (payload: {
     valorCarga?: number;
     closeIn?: string; // AAAA-MM-DD (data de criação da cotação)
     responsavelEmail?: string; // e-mail do criador do frete (casa com user_id do Ramper na Edge Function)
+    // Relatório do frete (utils/relatorioFrete.ts). A Edge soma ao history ("Notas").
+    nota?: string;
 }) => {
     try {
         const { data, error } = await supabase.functions.invoke('create-ramper-card', { body: payload });

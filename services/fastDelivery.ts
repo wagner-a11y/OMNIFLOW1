@@ -6,6 +6,7 @@ import { createPipefyCard } from './pipefy';
 import { createRamperCard } from './ramper';
 import { carregarPlantas, plantaPorOrigem } from './suzanoPlanta';
 import { enviarComReserva, falhaLimpa } from './envioReserva';
+import { textoRelatorioFrete } from '../utils/relatorioFrete';
 
 // ============================================================================
 // FAST DELIVERY — leitura do Excel do OTM e montagem da prévia (Bloco 2).
@@ -1662,6 +1663,29 @@ export async function enviarCargaAoPipefy(c: CotacaoHistorico): Promise<Resultad
 }
 
 /**
+ * Relatório do frete para a nota do Ramper (FAST, Cariacica e Demais Plantas).
+ * Tudo aqui é tabelado: sem Qualp, sem piso ANTT, pedágio/seguro/impostos zero.
+ * A margem é a gravada na cotação (recebido − a pagar quando faltar).
+ */
+export function notaRamperSuzano(c: CotacaoHistorico): string {
+    const preco = c.valorRecebido ?? 0;
+    const custo = c.valorAPagar ?? 0;
+    return textoRelatorioFrete({
+        origem: c.origem,
+        destino: c.destino,
+        veiculo: c.tipoVeiculo ?? '',
+        modo: 'TABELADO',
+        precoCliente: preco,
+        custoCompra: custo,
+        pisoAntt: null,
+        pedagio: 0,
+        seguro: 0,
+        margemLiquida: c.margem ?? preco - custo,
+        dataCotacao: c.criadaEm || Date.now(),
+    });
+}
+
+/**
  * Manda a carga para o Ramper e REGISTRA o envio. Espelha a do Pipefy,
  * inclusive no limite de concorrência descrito lá.
  */
@@ -1675,6 +1699,7 @@ export async function enviarCargaAoRamper(c: CotacaoHistorico): Promise<Resultad
         tipoDeVeiculo: c.tipoVeiculo ?? undefined,
         documento: c.dt,
         responsavelEmail: undefined,
+        nota: notaRamperSuzano(c),
     });
     if (res?.error) return { ok: false, erro: res.error, limpo: falhaLimpa('ramper', res.status, res.error) };
 

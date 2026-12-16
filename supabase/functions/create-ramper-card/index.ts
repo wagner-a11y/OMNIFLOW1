@@ -72,6 +72,8 @@ Deno.serve(async (req) => {
       solicitante, tipoDeVeiculo, documento, valorCarga, closeIn,
       // Responsável do card: e-mail do criador do frete no OmniFlow (casa com user_id do Ramper).
       responsavelEmail,
+      // Relatório do frete, texto pronto gerado no app. Soma ao history ("Notas").
+      nota,
     } = body;
     if (!title) throw new Error('title é obrigatório.');
 
@@ -95,10 +97,16 @@ Deno.serve(async (req) => {
     if (organizationName) form.set('organizations[name]', String(organizationName));
     if (personName) form.set('organizations_person[name]', String(personName));
     // Nota da oportunidade (campo "history" = Notas, conforme doc LSCRM): preço base interno.
+    // O relatório do frete (nota) vem DEPOIS, separado por linha em branco. Sem
+    // nota, o history fica exatamente como era.
+    const notas: string[] = [];
     if (basePrice != null && !isNaN(Number(basePrice))) {
       const v = Number(basePrice).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      form.set('history', `Valor a pagar pro terceiro: R$ ${v}`);
+      notas.push(`Valor a pagar pro terceiro: R$ ${v}`);
     }
+    const notaTxt = nota == null ? '' : String(nota).trim();
+    if (notaTxt) notas.push(notaTxt);
+    if (notas.length) form.set('history', notas.join('\n\n'));
 
     // Campos personalizados da Oportunidade (additional_values[opportunities][<chave>]).
     // Chaves confirmadas no painel Ramper. Campo vazio NÃO é enviado -> fica em branco no card,
