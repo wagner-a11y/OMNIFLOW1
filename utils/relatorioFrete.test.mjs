@@ -32,6 +32,7 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
         'Preço ao cliente: R$ 10.000,00',
         'Custo de compra (a pagar): R$ 6.500,00',
         'Piso ANTT: R$ 6.123,45',
+        'Custo vs piso ANTT: +6,1% acima', // (6.500 − 6.123,45) / 6.123,45 = 6,149%
         'Pedágio: R$ 400,00',
         'Seguro: R$ 150,00',
         'Margem líquida: R$ 1.300,00 (13,0%)',
@@ -41,6 +42,20 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
     console.log('--- PESADO ---\n' + t);
 }
 
+// ---------- custo vs piso: exemplo Marialva → Fortaleza ----------
+const base = { origem: 'Marialva, PR', destino: 'Fortaleza, CE', veiculo: 'Carreta Simples Sider', modo: 'ANTT',
+    precoCliente: 30000, pedagio: 0, seguro: 0, margemLiquida: 0, dataCotacao: DATA };
+{
+    const t = textoRelatorioFrete({ ...base, custoCompra: 25000, pisoAntt: 23252.74 });
+    eq('acima do piso', t.includes('Piso ANTT: R$ 23.252,74\nCusto vs piso ANTT: +7,5% acima\nPedágio'), true);
+    console.log('--- MARIALVA → FORTALEZA ---\n' + t);
+}
+{
+    const t = textoRelatorioFrete({ ...base, custoCompra: 22500, pisoAntt: 23252.74 });
+    eq('abaixo do piso com ⚠', t.includes('Custo vs piso ANTT: −3,2% abaixo ⚠'), true);
+    console.log('--- ABAIXO DO PISO ---\n' + t.split('\n').slice(5, 7).join('\n'));
+}
+
 // ---------- ANTT sem piso calculado ----------
 {
     const t = textoRelatorioFrete({
@@ -48,6 +63,7 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
         pisoAntt: null, pedagio: 0, seguro: 0, margemLiquida: 0, dataCotacao: DATA,
     });
     eq('ANTT sem piso', t.includes('Piso ANTT: não calculado'), true);
+    eq('sem piso: sem linha custo vs piso', t.includes('Custo vs piso'), false);
     eq('preço zero: sem %', t.includes('Margem líquida: R$ 0,00\n'), true);
 }
 
@@ -58,6 +74,7 @@ const DATA = Date.UTC(2026, 2, 12, 13, 0, 0);
         pisoAntt: 999, pedagio: 0, seguro: 0, margemLiquida: 150, dataCotacao: DATA,
     });
     eq('tabelado ignora piso', t.includes('R$ 999'), false);
+    eq('tabelado: sem linha custo vs piso', t.includes('Custo vs piso'), false);
     eq('tabelado: linha', t.includes('Tabelado — sem piso ANTT'), true);
     // Cotação normal no modo tabelado calcula a líquida de verdade: rótulo não muda.
     eq('normal tabelado segue "Margem líquida"', t.includes('Margem líquida: R$ 150,00'), true);

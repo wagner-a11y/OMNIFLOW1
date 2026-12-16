@@ -58,6 +58,16 @@ export function textoRelatorioFrete(d: DadosRelatorioFrete): string {
         : d.pisoAntt !== null && d.pisoAntt > 0
             ? `Piso ANTT: ${brl(d.pisoAntt)}`
             : 'Piso ANTT: não calculado';
+    // Custo vs piso: só com piso de verdade (ANTT). Usa os MESMOS números da
+    // nota. Abaixo do piso leva ⚠: pagar abaixo do piso ANTT é irregular.
+    const temPiso = antt && d.pisoAntt !== null && d.pisoAntt > 0;
+    const linhaCustoVsPiso = (() => {
+        if (!temPiso || d.pisoAntt === null) return null;
+        const p = ((d.custoCompra - d.pisoAntt) / d.pisoAntt) * 100;
+        return p >= 0
+            ? `Custo vs piso ANTT: +${pct(p)} acima`
+            : `Custo vs piso ANTT: −${pct(-p)} abaixo ⚠`;
+    })();
     const margemPct = d.precoCliente > 0 ? ` (${pct((d.margemLiquida / d.precoCliente) * 100)})` : '';
     return [
         'RELATÓRIO DO FRETE',
@@ -66,6 +76,7 @@ export function textoRelatorioFrete(d: DadosRelatorioFrete): string {
         `Preço ao cliente: ${brl(d.precoCliente)}`,
         `Custo de compra (a pagar): ${brl(d.custoCompra)}`,
         linhaPiso,
+        ...(linhaCustoVsPiso ? [linhaCustoVsPiso] : []),
         `Pedágio: ${brl(d.pedagio)}`,
         `Seguro: ${brl(d.seguro)}`,
         `${d.margemEhSpread ? 'Margem (spread tabelado, sem impostos)' : 'Margem líquida'}: ${brl(d.margemLiquida)}${margemPct}`,
