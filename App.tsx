@@ -9,6 +9,7 @@ import {
 import { calcularCustosOcultos } from './utils/custosOcultos';
 import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO, montarFechamento } from './utils/conferenciaGerencial';
 import ConferenciaGerencial from './components/ConferenciaGerencial';
+import { textoRelatorioFrete } from './utils/relatorioFrete';
 import { calcularPreco } from './utils/motorPreco';
 import { criarCoalescedor } from './utils/coalescer';
 import { BidHistorico } from './components/BidHistorico';
@@ -2652,6 +2653,37 @@ Disponibilidade: ${disponibilidade}`;
             const responsavelEmail = (criadorId && users.find(u => u.id === criadorId)?.username)
                 || (criadorId === currentUser?.id ? currentUser?.username : '') || '';
 
+            // Relatório do frete na nota (history), calculado AGORA e congelado
+            // como texto. Mesmo fechamento da tela; o crédito presumido entra
+            // como 0 porque a nota não mostra a margem gerencial (só master).
+            const cotadoPorAntt = hasAntt && !modoTabelado;
+            const fechamentoNota = montarFechamento({
+                receita: calcData.finalFreight,
+                custoTerceiro: calcData.bfEfetivo,
+                pedagio: num(tolls),
+                outrosCustos: num(extraCosts) + otherCosts.reduce((acc, c) => acc + c.value, 0),
+                seguroCobrado: calcData.adValoremSelling,
+                seguroApolice: calcData.adValoremCost,
+                icms: calcData.icmsAmount,
+                federais: calcData.fedTaxesAmount,
+                comissao: custosOcultos.custoComissao,
+                antecipacao: custosOcultos.custoAntecipacao,
+                creditoPresumido: 0,
+            });
+            const nota = textoRelatorioFrete({
+                origem: origin,
+                destino: destination,
+                veiculo: veiculoVal,
+                modo: cotadoPorAntt ? 'ANTT' : 'TABELADO',
+                precoCliente: calcData.finalFreight,
+                custoCompra: calcData.bfEfetivo,
+                pisoAntt: cotadoPorAntt ? anttFloor : null,
+                pedagio: num(tolls),
+                seguro: calcData.adValoremSelling,
+                margemLiquida: fechamentoNota.margemLiquida,
+                dataCotacao: createdMs,
+            });
+
             const res = await createRamperCard({
                 title,
                 value: calcData.finalFreight,
@@ -2666,6 +2698,7 @@ Disponibilidade: ${disponibilidade}`;
                 valorCarga: valorCargaNum > 0 ? valorCargaNum : undefined,
                 closeIn,
                 responsavelEmail: responsavelEmail || undefined,
+                nota,
             });
             if (res?.error) {
                 console.error('Ramper error:', res.error);
