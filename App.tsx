@@ -10,6 +10,7 @@ import { calcularCustosOcultos } from './utils/custosOcultos';
 import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO, montarFechamento } from './utils/conferenciaGerencial';
 import ConferenciaGerencial from './components/ConferenciaGerencial';
 import { textoRelatorioFrete } from './utils/relatorioFrete';
+import BotaoFretebras from './components/BotaoFretebras';
 import { calcularPreco } from './utils/motorPreco';
 import { criarCoalescedor } from './utils/coalescer';
 import { BidHistorico } from './components/BidHistorico';
@@ -4699,6 +4700,9 @@ Disponibilidade: ${disponibilidade}`;
                                                             : <><Send className="w-3.5 h-3.5" strokeWidth={1.75} /> Ramper</>}
                                                 </button>
                                             </div>
+
+                                            {/* Fretebras: só abre o WhatsApp do bot com a oferta preenchida. */}
+                                            <BotaoFretebras origem={origin} destino={destination} veiculo={vehicleType} pisoAntt={anttFloor} />
 
                                             <div className="grid grid-cols-2 gap-2 w-full mt-2">
                                                 {/* Perdido: livre em cotação de Pauta. Se já é Ganha, marcar Perdida é rebaixamento
