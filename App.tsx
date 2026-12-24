@@ -12,6 +12,7 @@ import ConferenciaGerencial from './components/ConferenciaGerencial';
 import { textoRelatorioFrete } from './utils/relatorioFrete';
 import BotaoFretebras from './components/BotaoFretebras';
 import { calcularPreco } from './utils/motorPreco';
+import { calcularReverso } from './utils/calcReverso';
 import { criarCoalescedor } from './utils/coalescer';
 import { BidHistorico } from './components/BidHistorico';
 import { repositorioBidSupabase } from './services/bidHistorico';
@@ -405,6 +406,15 @@ const App: React.FC = () => {
     const [valorFinalTabelado, setValorFinalTabelado] = useState<string>('0');
     // ICMS do tabelado é manual: não usa a regra automática por estado.
     const [temIcmsTabelado, setTemIcmsTabelado] = useState(false);
+    // --- Modo REVERSO ("margem líquida alvo"): valor do cliente → a pagar ao motorista ---
+    // É SIMULAÇÃO: não alimenta calcData, então preço, PDF, Pipefy e Ramper não
+    // mudam. Exclusivo com o Tabelado (modoTabelado fica false), o que mantém a
+    // regra automática de ICMS e o piso do Qualp funcionando como no Calcular.
+    const [modoReverso, setModoReverso] = useState(false);
+    const [valorClienteReverso, setValorClienteReverso] = useState<string>('0');
+    // ICMS sim/não. "Sim" usa a alíquota que a regra automática já pôs em icmsPercent.
+    const [temIcmsReverso, setTemIcmsReverso] = useState(true);
+    const [margemAlvoReverso, setMargemAlvoReverso] = useState<string>('10');
     // Piso da cotação já salva: mantido como está até o operador mandar recalcular.
     // Antes/depois do recálculo de uma cotação salva, pra ninguém fechar achando
     // que o número é o antigo.
@@ -1879,6 +1889,72 @@ const App: React.FC = () => {
         comissaoPadrao: fedTaxes.commissionPercent,
     }), [calcData.finalFreight, calcData.bfEfetivo, calcData.realProfitAmount, paymentTermDays, commissionPercent, fedTaxes.anticipationRates, fedTaxes.commissionPercent]);
 
+    // ===== MODO REVERSO (margem líquida alvo) =====
+    // Busca no MESMO motor (calcularPreco + calcularCustosOcultos) o "a pagar"
+    // que bate a margem líquida alvo com o preço fixo no valor do cliente.
+    // Lê os mesmos campos da tela; nunca escreve em calcData. Crédito presumido
+    // fica de fora (é gerencial, só master).
+    const reverso = useMemo(() => {
+        if (!modoReverso) return null;
+        const r = calcularReverso({
+            valorCliente: num(valorClienteReverso),
+            margemAlvoPercent: parseFloat(margemAlvoReverso.replace(',', '.')) || 0,
+            base: {
+                tolls: num(tolls),
+                extraCosts: num(extraCosts),
+                otherCosts,
+                goodsValue: num(goodsValue),
+                insurancePercent: parseFloat(insurancePercent.replace(',', '.')) || 0,
+                icmsPercent: temIcmsReverso ? (parseFloat(icmsPercent.replace(',', '.')) || 0) : 0,
+                fedTaxes,
+            },
+            prazoDias: paymentTermDays,
+            comissaoPercent: commissionPercent,
+            taxasAntecipacao: fedTaxes.anticipationRates,
+            comissaoPadrao: fedTaxes.commissionPercent,
+            pisoAntt: anttFloor,
+        });
+        // Abertura do valor do cliente: o MESMO fechamento da Conferência
+        // Gerencial, cortado na margem líquida comercial (sem crédito presumido).
+        const p = r.alvo;
+        const abertura = p ? (() => {
+            const f = montarFechamento({
+                receita: p.preco.finalFreight,
+                custoTerceiro: p.preco.bfEfetivo,
+                pedagio: num(tolls),
+                outrosCustos: num(extraCosts) + otherCosts.reduce((acc, c) => acc + c.value, 0),
+                seguroCobrado: p.preco.adValoremSelling,
+                seguroApolice: p.preco.adValoremCost,
+                icms: p.preco.icmsAmount,
+                federais: p.preco.fedTaxesAmount,
+                comissao: p.custos.custoComissao,
+                antecipacao: p.custos.custoAntecipacao,
+                creditoPresumido: 0,
+            });
+            const fim = f.linhas.findIndex(l => l.label === 'Margem líquida (comercial)');
+            return fim >= 0 ? f.linhas.slice(0, fim + 1) : f.linhas;
+        })() : null;
+        return { ...r, abertura };
+    }, [modoReverso, valorClienteReverso, margemAlvoReverso, tolls, extraCosts, otherCosts, goodsValue, insurancePercent, temIcmsReverso, icmsPercent, fedTaxes, paymentTermDays, commissionPercent, anttFloor]);
+
+    // "Aplicar no Calcular": é o ÚNICO caminho de salvar a partir do reverso.
+    // Leva o a pagar (em centavos) e a margem de formação recalculada para esse
+    // valor; o Calcular então reproduz o valor do cliente no centavo, e daí
+    // Salvar/PDF/Pipefy/Ramper seguem o fluxo de sempre, sem mudança nenhuma.
+    const aplicarReversoNoCalcular = () => {
+        const a = reverso?.aplicar;
+        if (!a) return;
+        setBaseFreight(maskCurrency(a.baseFreight));
+        // 6 casas bastam: o resíduo no preço fica abaixo de um milésimo de centavo.
+        setProfitMargin(String(Number(a.margemFormacaoPercent.toFixed(6))));
+        // Reverso "sem ICMS": o Calcular precisa da mesma alíquota zero, e a
+        // trava manual impede a regra automática de pôr o ICMS de volta.
+        if (!temIcmsReverso) { setIcmsPercent('0'); setIcmsManual(true); }
+        setModoTabelado(false);
+        setModoReverso(false);
+        showFeedback(`Aplicado no Calcular: Preço Base R$ ${formatCur(a.baseFreight)}, margem ${a.margemFormacaoPercent.toFixed(2)}%. Confira e salve.`, 'info');
+    };
+
     // Comissão já preenchida: cotação NOVA abre com o padrão das Configurações
     // no campo (em vez de vazio). Cotação reaberta mantém o que foi gravado.
     useEffect(() => {
@@ -2180,6 +2256,13 @@ const App: React.FC = () => {
     // erro, ou o caminho 'won' que só abre o modal). Aditivo — os chamadores
     // antigos ignoram o retorno; os botões novos encadeiam a integração nele.
     const saveQuote = async (statusArg: QuoteStatus, bypassMarginCheck = false, stayOnForm = false, keepStatus = false): Promise<FreightCalculation | null> => {
+        // Modo reverso é simulação: o que está no Calcular não é o que está na
+        // tela. Os botões ficam ocultos; esta trava cobre qualquer outro caminho
+        // (Pipefy, Ramper, Envio Rápido e o modal de margem chamam saveQuote).
+        if (modoReverso) {
+            showFeedback('Modo margem líquida alvo é simulação. Use "Aplicar no Calcular" antes de salvar.', 'error');
+            return null;
+        }
         // Fonte única: se o Qualp falhou depois do timeout + retry, a cotação de
         // rota simples NÃO fecha. Sem fallback pro Google — número velho numa
         // cotação é pior que cotação travada. Multi-parada não é afetada.
@@ -2409,7 +2492,7 @@ const App: React.FC = () => {
         // Cotação tabelada reabre no modo tabelado, com o valor final que foi gravado.
         setEnviadoRamper(false);   // outra cotação: o envio anterior não conta
         const eraTabelada = quote.tipoPrecificacao === 'tabelado';
-        setModoTabelado(eraTabelada);
+        setModoTabelado(eraTabelada); setModoReverso(false);
         setValorFinalTabelado(eraTabelada ? maskCurrency(quote.totalFreight) : '0');
         setTemIcmsTabelado(eraTabelada && (quote.icmsPercent || 0) > 0);
         setQualpRota({
@@ -2453,7 +2536,7 @@ const App: React.FC = () => {
         // Cotação tabelada reabre no modo tabelado, com o valor final que foi gravado.
         setEnviadoRamper(false);   // outra cotação: o envio anterior não conta
         const eraTabelada = quote.tipoPrecificacao === 'tabelado';
-        setModoTabelado(eraTabelada);
+        setModoTabelado(eraTabelada); setModoReverso(false);
         setValorFinalTabelado(eraTabelada ? maskCurrency(quote.totalFreight) : '0');
         setTemIcmsTabelado(eraTabelada && (quote.icmsPercent || 0) > 0);
         setQualpRota({
@@ -2474,6 +2557,7 @@ const App: React.FC = () => {
         setSolicitante(''); setSolicitantePipefyId(undefined); setImplemento('');
         setQualpRota(null); setQualpBloqueio(null); setRecalcDiff(null); setPedagioLiberado(false); setRotaDesatualizada(false);
         setModoTabelado(false); setValorFinalTabelado('0'); setTemIcmsTabelado(false);
+        setModoReverso(false); setValorClienteReverso('0'); setTemIcmsReverso(true);
         setEnviadoRamper(false);
         setIsTimerRunning(false); setElapsedSeconds(0); setOpenCostToClient(false);
         setPaymentTermDays(''); setCommissionPercent(String(fedTaxes.commissionPercent ?? 0));   // custos ocultos: prazo vazio, comissão já preenchida com o padrão
@@ -4050,19 +4134,161 @@ Disponibilidade: ${disponibilidade}`;
                                             fechado por contrato: valor final → quanto sobra pro motorista.
                                             O tabelado não consulta o Qualp em momento nenhum. */}
                                         <div className="flex items-center gap-1 p-1 bg-[#f3f4f6] rounded-xl w-fit mb-6">
-                                            {([false, true] as const).map(tab => (
-                                                <button
-                                                    key={String(tab)}
-                                                    type="button"
-                                                    onClick={() => setModoTabelado(tab)}
-                                                    className={`px-5 py-2 rounded-lg text-xs font-semibold transition-colors ${modoTabelado === tab
-                                                        ? 'bg-white text-[#111827] shadow-sm'
-                                                        : 'text-[#6b7280] hover:text-[#111827]'}`}
-                                                >
-                                                    {tab ? 'Tabelado' : 'Calcular'}
-                                                </button>
-                                            ))}
+                                            {/* Reverso é um terceiro modo, exclusivo com o Tabelado. */}
+                                            {(['calcular', 'tabelado', 'reverso'] as const).map(tab => {
+                                                const ativo = tab === 'reverso' ? modoReverso
+                                                    : tab === 'tabelado' ? (modoTabelado && !modoReverso)
+                                                    : (!modoTabelado && !modoReverso);
+                                                return (
+                                                    <button
+                                                        key={tab}
+                                                        type="button"
+                                                        onClick={() => { setModoTabelado(tab === 'tabelado'); setModoReverso(tab === 'reverso'); }}
+                                                        className={`px-5 py-2 rounded-lg text-xs font-semibold transition-colors ${ativo
+                                                            ? 'bg-white text-[#111827] shadow-sm'
+                                                            : 'text-[#6b7280] hover:text-[#111827]'}`}
+                                                    >
+                                                        {tab === 'reverso' ? 'Margem líquida alvo' : tab === 'tabelado' ? 'Tabelado' : 'Calcular'}
+                                                    </button>
+                                                );
+                                            })}
                                         </div>
+
+                                        {modoReverso && reverso && (
+                                            <div className="mb-6 space-y-4">
+                                                <div className="px-4 py-3 bg-blue-50 border border-blue-200 rounded-xl flex items-start gap-3">
+                                                    <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600" strokeWidth={1.75} />
+                                                    <p className="text-xs font-medium text-blue-900">
+                                                        Pelo valor do cliente: informe quanto o cliente paga e a margem líquida que quer manter.
+                                                        O sistema acha quanto dá para pagar ao motorista, usando pedágio, extras, seguro, prazo
+                                                        e comissão desta tela. É simulação: não muda o preço da cotação nem o que é salvo.
+                                                    </p>
+                                                </div>
+                                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                    <div className="flex flex-col">
+                                                        <span className="text-[10px] font-medium uppercase text-blue-600 mb-2">Valor final do cliente</span>
+                                                        <input
+                                                            type="text"
+                                                            className="w-full p-4 rounded-xl font-medium text-[#111827] bg-[#f9fafb] focus:bg-white outline-none border border-[#e5e7eb] focus:border-[#1d6fb8] transition-all"
+                                                            value={maskCurrency(valorClienteReverso)}
+                                                            onChange={e => setValorClienteReverso(maskCurrency(e.target.value))}
+                                                        />
+                                                    </div>
+                                                    <div className="flex flex-col">
+                                                        <span className="text-[10px] font-medium uppercase text-blue-600 mb-2">Margem líquida alvo (%)</span>
+                                                        <input
+                                                            type="text"
+                                                            className="w-full p-4 rounded-xl font-medium text-[#111827] bg-[#f9fafb] focus:bg-white outline-none border border-[#e5e7eb] focus:border-[#1d6fb8] transition-all"
+                                                            value={margemAlvoReverso}
+                                                            onChange={e => setMargemAlvoReverso(e.target.value)}
+                                                        />
+                                                    </div>
+                                                    <div className="flex flex-col">
+                                                        <span className="text-[10px] font-medium uppercase text-[#6b7280] mb-2">ICMS</span>
+                                                        <label className="flex items-center gap-2 px-3 py-4 bg-[#f9fafb] border border-[#e5e7eb] rounded-xl cursor-pointer">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={temIcmsReverso}
+                                                                onChange={e => setTemIcmsReverso(e.target.checked)}
+                                                                className="w-4 h-4 accent-[#1d6fb8]"
+                                                            />
+                                                            <span className="text-xs font-medium text-[#111827]">
+                                                                Tem ICMS {temIcmsReverso ? `· ${(parseFloat(icmsPercent.replace(',', '.')) || 0).toFixed(2).replace('.', ',')}% pela regra da rota` : '· sem ICMS'}
+                                                            </span>
+                                                        </label>
+                                                    </div>
+                                                </div>
+
+                                                {reverso.status === 'sem_valor' && (
+                                                    <p className="text-xs font-normal text-[#6b7280]">Informe o valor final do cliente.</p>
+                                                )}
+
+                                                {reverso.status === 'inviavel_preco' && (
+                                                    <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3">
+                                                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" strokeWidth={1.75} />
+                                                        <p className="text-xs font-medium text-red-900">
+                                                            Preço baixo demais para essa margem: nem pagando R$ 0,00 ao motorista a margem líquida
+                                                            chega a {(parseFloat(margemAlvoReverso.replace(',', '.')) || 0).toFixed(2)}%.
+                                                            O máximo com esse valor é {(reverso.margemMaximaPercent ?? 0).toFixed(2)}%.
+                                                        </p>
+                                                    </div>
+                                                )}
+
+                                                {reverso.alvo && (
+                                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                        <div className="p-5 bg-[#111827] rounded-xl">
+                                                            <p className="text-[10px] font-medium uppercase text-white/60 mb-1">A pagar ao motorista</p>
+                                                            <p className="text-2xl font-semibold text-white">R$ {formatCur(reverso.alvo.aPagar)}</p>
+                                                            <p className="text-[10px] font-normal text-white/50 mt-1">para bater a margem alvo</p>
+                                                        </div>
+                                                        <div className="p-5 bg-[#f9fafb] border border-[#e5e7eb] rounded-xl">
+                                                            <p className="text-[10px] font-medium uppercase text-[#6b7280] mb-1">Margem líquida resultante</p>
+                                                            <p className="text-2xl font-semibold text-emerald-600">{reverso.alvo.margemLiquidaPercent.toFixed(2)}%</p>
+                                                            <p className="text-[10px] font-normal text-[#6b7280] mt-1">R$ {formatCur(reverso.alvo.custos.lucroLiquido)}</p>
+                                                        </div>
+                                                        <div className="p-5 bg-[#f9fafb] border border-[#e5e7eb] rounded-xl">
+                                                            <p className="text-[10px] font-medium uppercase text-[#6b7280] mb-1">Margem no Calcular</p>
+                                                            <p className="text-2xl font-semibold text-[#111827]">{reverso.alvo.margemFormacaoPercent.toFixed(2)}%</p>
+                                                            <p className="text-[10px] font-normal text-[#6b7280] mt-1">com este a pagar, dá o mesmo valor ao cliente</p>
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {reverso.aplicar && (
+                                                    <div className="flex flex-wrap items-center gap-3">
+                                                        <button
+                                                            type="button"
+                                                            onClick={aplicarReversoNoCalcular}
+                                                            className="px-5 py-2.5 rounded-lg bg-[#1d6fb8] text-white text-xs font-semibold hover:bg-[#1a5f9e] flex items-center gap-1.5 transition-colors"
+                                                        >
+                                                            <CheckCircle className="w-3.5 h-3.5" strokeWidth={1.75} /> Aplicar no Calcular
+                                                        </button>
+                                                        <span className="text-[11px] font-normal text-[#6b7280]">
+                                                            Preenche Preço Base R$ {formatCur(reverso.aplicar.baseFreight)} e margem {reverso.aplicar.margemFormacaoPercent.toFixed(2)}%
+                                                            {!temIcmsReverso && ' e zera o ICMS (manual)'}, e volta ao Calcular para salvar.
+                                                        </span>
+                                                    </div>
+                                                )}
+
+                                                {/* Piso ANTT: o mesmo anttFloor da tela, sem consulta nova ao Qualp. */}
+                                                {reverso.status !== 'sem_valor' && (reverso.pisoAvaliado && reverso.pisoAntt !== null ? (
+                                                    <div className={`px-4 py-3 rounded-xl border ${reverso.status === 'abaixo_piso' ? 'bg-amber-50 border-amber-200' : 'bg-[#f9fafb] border-[#e5e7eb]'}`}>
+                                                        <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
+                                                            <span className="text-[10px] font-medium uppercase text-[#6b7280]">Piso ANTT da rota</span>
+                                                            <span className="text-sm font-semibold text-[#111827]">R$ {formatCur(reverso.pisoAntt)}</span>
+                                                            {reverso.noPiso && (
+                                                                <span className="text-[11px] font-normal text-[#6b7280]">
+                                                                    Margem máxima no piso: <span className={`font-semibold ${reverso.noPiso.margemLiquidaPercent >= 0 ? 'text-[#111827]' : 'text-red-600'}`}>{reverso.noPiso.margemLiquidaPercent.toFixed(2)}%</span>
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {reverso.status === 'abaixo_piso' && (
+                                                            <p className="text-xs font-semibold text-amber-800 mt-2 flex items-center gap-1">
+                                                                <AlertTriangle className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                                                                Não dá para fechar com essa margem sem furar o piso ANTT. Pagando o piso, a margem líquida fica em {(reverso.noPiso?.margemLiquidaPercent ?? 0).toFixed(2)}%.
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-[11px] font-normal text-[#6b7280] flex items-center gap-1">
+                                                        <Info className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                                                        Sem piso ANTT disponível para esta rota (busque a rota no Calcular). A conta foi feita, mas o alerta de piso não foi avaliado.
+                                                    </p>
+                                                ))}
+
+                                                {reverso.abertura && (
+                                                    <div className="p-5 bg-[#f9fafb] border border-[#e5e7eb] rounded-xl">
+                                                        <p className="text-[10px] font-medium uppercase text-[#6b7280] mb-3">Onde o valor do cliente se divide</p>
+                                                        {reverso.abertura.map(l => (
+                                                            <div key={l.label} className={`flex justify-between items-center py-1.5 ${l.tipo === 'subtotal' ? 'border-t border-[#d1d5db] font-medium text-[#111827]' : 'text-[#6b7280]'}`}>
+                                                                <span className="text-xs">{l.label}</span>
+                                                                <span className="text-sm">{l.tipo === 'custo' ? '− ' : ''}R$ {formatCur(l.valor)}</span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
 
                                         {modoTabelado && (
                                             <div className="mb-6 space-y-4">
@@ -4657,6 +4883,17 @@ Disponibilidade: ${disponibilidade}`;
                                                 </div>
                                             )}
 
+                                            {/* Modo reverso: nenhuma ação que salve ou mande o Calcular adiante.
+                                                O caminho é "Aplicar no Calcular" (o saveQuote também trava). */}
+                                            {modoReverso ? (
+                                                <div className="w-full mt-4 px-4 py-3 bg-[#f9fafb] border border-[#e5e7eb] rounded-xl flex items-start gap-3">
+                                                    <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#6b7280]" strokeWidth={1.75} />
+                                                    <p className="text-xs font-medium text-[#6b7280]">
+                                                        Salvar, Pipefy, Ramper, PDF e envio ficam ocultos no modo margem líquida alvo.
+                                                        Use "Aplicar no Calcular" para levar o resultado à cotação.
+                                                    </p>
+                                                </div>
+                                            ) : (<>
                                             {/* Salvar · Pipefy · Ramper — os três agem NESTA tela. A cotação é
                                                 salva uma única vez: o primeiro botão que salva cria o registro,
                                                 os demais reconhecem que já está salva e só disparam a integração
@@ -4750,6 +4987,7 @@ Disponibilidade: ${disponibilidade}`;
                                                     />
                                                 )}
                                             </div>
+                                            </>)}
                                         </div>
                                     </div>
                                 </div>
