@@ -48,6 +48,8 @@ export interface ContextoMenu {
     emergenciaLigada: boolean;
     mostrarAcoesComercial: boolean;
     mostrarNegociacoes: boolean;
+    /** "Leitura de E-mail (teste)". Só master, e só com a chave ligada. */
+    mostrarLeituraEmail: boolean;
 }
 
 /**
@@ -85,9 +87,13 @@ export function montarMenu(ctx: ContextoMenu): { secoes: SecaoMenu[]; soltos: It
                 { id: 'prospeccao', label: 'Meu CRM', master: true },
                 // Funil de FATURAMENTO: as cotações fechadas andando até faturar. Não é o
                 // mesmo que "Acompanhamento de Negociações", que é o funil de prospecção.
-                { id: 'crm', label: 'Funil de Faturamento' },
+                // Rótulo de menu "Cotações via e-mail"; a rota 'crm' e a tela são as mesmas.
+                { id: 'crm', label: 'Cotações via e-mail' },
                 // Etapa 1a da entrada por e-mail: so revisao da extracao, modo seco.
-                { id: 'gmail-intake', label: 'Leitura de E-mail (teste)', master: true },
+                // Escondido pela chave mostrarLeituraEmail (a tela continua no código).
+                ...(ctx.mostrarLeituraEmail
+                    ? [{ id: 'gmail-intake', label: 'Leitura de E-mail (teste)', master: true }]
+                    : []),
                 { id: 'new', label: 'Nova Cotação' },
                 // Estudo de precificação em lote. Nasce só p/ master: e
                 // experimental, roda contra a cota paga do Qualp e nao persiste

@@ -45,7 +45,8 @@ const ICONES_MENU: Record<string, any> = {
 // Interruptor do submenu "Ações do Comercial". REVELADO (true) — visível pro time.
 // A trava por papel é mantida: operador vê só "Contato Diário · Registrar";
 // master vê os 3 (Minha Carteira, Análise, Registrar). Voltar a ocultar = false.
-const MOSTRAR_ACOES_COMERCIAL = true;
+// LIMPEZA DE TELAS: oculto (false). Voltar a mostrar = true.
+const MOSTRAR_ACOES_COMERCIAL = false;
 // Acompanhamento de Negociações (Camada 1). NASCE OCULTO (false): não aparece no menu E o
 // gatilho automático de entrada (no "Mandar pro Ramper") fica dormente — o envio se comporta
 // idêntico a hoje. Revelar = true (exige a migração neg_ aplicada). Reversível.
@@ -53,6 +54,21 @@ const MOSTRAR_ACOES_COMERCIAL = true;
 // transparência: veem todas, editam só as próprias; dono em destaque). O gatilho automático de
 // entrada no "Mandar pro Ramper" fica ativo. Tabelas neg_ e RLS já aplicadas. Voltar a ocultar = false.
 const MOSTRAR_NEGOCIACOES = true;
+// "Leitura de E-mail (teste)" no menu (só master). LIMPEZA DE TELAS: oculto (false).
+// A tela gmail-intake continua no código. Voltar a mostrar = true.
+const MOSTRAR_LEITURA_EMAIL = false;
+
+// ---- Limpeza do Dashboard: blocos ocultos, código intacto. Voltar = true. ----
+/** Painel do Dia: cotações, fechadas e conversão de hoje. */
+const MOSTRAR_DASH_PAINEL_DIA = false;
+/** Alertas de aderência: melhor aderência, cota muito e fecha pouco, não cotaram hoje. */
+const MOSTRAR_DASH_ALERTAS_ADERENCIA = false;
+/** Ranking de solicitantes (cotadas x fechadas, 30 dias). */
+const MOSTRAR_DASH_RANKING_SOLICITANTES = false;
+/** Relatório Diário (KPIs, gráficos, avisos e texto pro WhatsApp). */
+const MOSTRAR_DASH_RELATORIO_DIARIO = false;
+/** Card "Status das Propostas". */
+const MOSTRAR_DASH_STATUS_PROPOSTAS = false;
 
 // ============================================================================
 // CHAVE DE EMERGÊNCIA DO QUALP — estado vem do banco (emergencia_config), não
@@ -2967,6 +2983,7 @@ Disponibilidade: ${disponibilidade}`;
                             emergenciaLigada,
                             mostrarAcoesComercial: MOSTRAR_ACOES_COMERCIAL,
                             mostrarNegociacoes: MOSTRAR_NEGOCIACOES,
+                            mostrarLeituraEmail: MOSTRAR_LEITURA_EMAIL,
                         });
 
                         const irPara = (id: string) => {
@@ -3071,7 +3088,7 @@ Disponibilidade: ${disponibilidade}`;
                     <h2 className="text-base font-medium text-[#111827]">
                         {editingId ? 'Editando Registro' :
                             activeTab === 'dashboard' ? 'Visão Geral Executiva' :
-                                activeTab === 'crm' ? 'Funil de Faturamento' :
+                                activeTab === 'crm' ? 'Cotações via e-mail' :
                                 activeTab === 'gmail-intake' ? 'Leitura de E-mail · revisão' :
                                     activeTab === 'tracking' ? 'Acompanhamento PPFY' :
                                         activeTab === 'prospeccao' ? 'Prospecção · Mini CRM' :
@@ -3385,9 +3402,13 @@ Disponibilidade: ${disponibilidade}`;
                             )}
                             </div>
 
-                            {/* ===== Painel do Dia & Insights (determinístico; mesma fonte do relatório) ===== */}
+                            {/* ===== Painel do Dia & Insights (determinístico; mesma fonte do relatório) =====
+                                Limpeza de telas: cada bloco tem sua chave MOSTRAR_DASH_*; com as três
+                                em false o contêiner nem monta (não deixa vão no espaçamento). */}
+                            {(MOSTRAR_DASH_PAINEL_DIA || MOSTRAR_DASH_ALERTAS_ADERENCIA || MOSTRAR_DASH_RANKING_SOLICITANTES) && (
                             <div className="space-y-5">
                                 {/* Números do dia em destaque */}
+                                {MOSTRAR_DASH_PAINEL_DIA && (
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                     <div className="bg-gradient-to-br from-[#1d6fb8] to-[#155a99] text-white p-5 rounded-2xl shadow-sm">
                                         <p className="text-[11px] font-medium uppercase tracking-wider text-white/70">Cotações hoje</p>
@@ -3404,8 +3425,10 @@ Disponibilidade: ${disponibilidade}`;
                                         <p className="text-[10px] font-medium text-[#9ca3af] mt-1">fechadas ÷ cotadas</p>
                                     </div>
                                 </div>
+                                )}
 
                                 {/* Alertas / rankings de aderência */}
+                                {MOSTRAR_DASH_ALERTAS_ADERENCIA && (
                                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                                     {/* Melhor aderência */}
                                     <div className="bg-white border border-[#e5e7eb] rounded-2xl p-5 shadow-sm flex flex-col">
@@ -3455,9 +3478,10 @@ Disponibilidade: ${disponibilidade}`;
                                         <p className="text-[10px] font-medium text-[#9ca3af] mt-2">Ativos nos últimos 30 dias · pra saber quem chamar</p>
                                     </div>
                                 </div>
+                                )}
 
                                 {/* Ranking de solicitantes (gráfico comparativo: cotadas x fechadas, 30d) */}
-                                {insights.rankingSolicitantes.length > 0 && (
+                                {MOSTRAR_DASH_RANKING_SOLICITANTES && insights.rankingSolicitantes.length > 0 && (
                                     <div className="bg-white border border-[#e5e7eb] rounded-2xl p-5 shadow-sm">
                                         <div className="flex items-center justify-between mb-4">
                                             <p className="text-sm font-medium text-[#111827] flex items-center gap-2"><BarChart3 className="w-4 h-4 text-[#1d6fb8]" /> Solicitantes — cotadas x fechadas (30 dias)</p>
@@ -3482,8 +3506,11 @@ Disponibilidade: ${disponibilidade}`;
                                     </div>
                                 )}
                             </div>
+                            )}
 
-                            {/* ===== Relatório Diário (só master) ===== */}
+                            {/* ===== Relatório Diário (só master) =====
+                                Obs.: apesar do título, não há trava por papel; quem esconde hoje é a chave. */}
+                            {MOSTRAR_DASH_RELATORIO_DIARIO && (
                             <div className="bg-white p-6 rounded-xl shadow-sm border border-[#e5e7eb] space-y-5">
                                 <div className="flex flex-wrap items-center justify-between gap-3">
                                     <h3 className="text-sm font-medium text-[#111827] flex items-center gap-2"><FileText className="w-4 h-4 text-[#1d6fb8]" strokeWidth={1.75} /> Relatório Diário</h3>
@@ -3635,6 +3662,7 @@ Disponibilidade: ${disponibilidade}`;
                                     </div>
                                 )}
                             </div>
+                            )}
 
                             {/* Cards de KPIs Principais */}
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-6">
@@ -3695,7 +3723,8 @@ Disponibilidade: ${disponibilidade}`;
 
                             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                                 {/* Top Clientes */}
-                                <div className="lg:col-span-2 bg-white p-8 rounded-xl shadow-sm border border-[#e5e7eb] flex flex-col">
+                                {/* Sem o Status das Propostas ao lado, o Top Clientes ocupa a linha toda. */}
+                                <div className={`${MOSTRAR_DASH_STATUS_PROPOSTAS ? 'lg:col-span-2' : 'lg:col-span-3'} bg-white p-8 rounded-xl shadow-sm border border-[#e5e7eb] flex flex-col`}>
                                     <div className="flex items-center justify-between mb-8">
                                         <div className="flex items-center gap-3">
                                             <Award className="w-5 h-5 text-blue-600" />
@@ -3728,6 +3757,7 @@ Disponibilidade: ${disponibilidade}`;
                                 </div>
 
                                 {/* Status e Conversão */}
+                                {MOSTRAR_DASH_STATUS_PROPOSTAS && (
                                 <div className="bg-white p-8 rounded-xl shadow-sm border border-[#e5e7eb] flex flex-col items-center">
                                     <div className="flex items-center justify-between w-full mb-8">
                                         <div className="flex items-center gap-3">
@@ -3763,6 +3793,7 @@ Disponibilidade: ${disponibilidade}`;
                                         </div>
                                     </div>
                                 </div>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">

@@ -30,6 +30,7 @@ const CTX = {
     emergenciaLigada: false,
     mostrarAcoesComercial: true,
     mostrarNegociacoes: true,
+    mostrarLeituraEmail: false,
 };
 
 const achatar = (m) => {
@@ -69,7 +70,7 @@ for (const [papel, m] of Object.entries(menus)) {
 // ---------------------------------------------------------------------
 const SO_MASTER = ['Meu CRM', 'Lixeira', 'Modo emergência', 'Configurações do sistema', 'Trocar senha'];
 const DE_TODOS = [
-    'Nova Cotação', 'Dashboard', 'Histórico', 'Painel TV',
+    'Nova Cotação', 'Dashboard', 'Histórico', 'Painel TV', 'Cotações via e-mail',
     'Minha Carteira', 'Contato Diário · Análise', 'Contato Diário · Registrar',
     // As duas importações da Suzano viram filhas de "Importar Cargas Suzano".
     // "Fast Delivery" virou "Fast" ali dentro — o id 'fast-delivery' não mudou,
@@ -99,7 +100,7 @@ if (menus.operador.secoes.some(s => s.titulo === 'Configurações')) {
     erros.push('VAZAMENTO: operador está vendo a seção Configurações');
 }
 // Renomeações pedidas.
-for (const velho of ['Acompanhamento', 'Cadastro Rápido']) {
+for (const velho of ['Acompanhamento', 'Cadastro Rápido', 'Funil de Faturamento']) {
     if (rotulos.master.has(velho)) erros.push(`rótulo antigo ainda no menu: "${velho}"`);
 }
 // Sem token do Painel TV, o item não pode aparecer nem para o master.
@@ -113,6 +114,19 @@ const emg = ligada.secoes.flatMap(s => s.itens).find(i => i.id === 'emergencia')
 if (emg?.label !== 'Emergência LIGADA' || !emg?.destaque) {
     erros.push('estado de emergência ligada não chega no item do menu');
 }
+
+// Limpeza de telas: as chaves escondem sem apagar, e ligar de volta restaura.
+const LEITURA = 'Leitura de E-mail (teste)';
+if (rotulos.master.has(LEITURA)) erros.push(`"${LEITURA}" apareceu com mostrarLeituraEmail=false`);
+const comLeitura = { master: montarMenu({ ...CTX, master: true, mostrarLeituraEmail: true }), operador: montarMenu({ ...CTX, master: false, mostrarLeituraEmail: true }) };
+if (!achatar(comLeitura.master).some(x => x.label === LEITURA)) erros.push(`"${LEITURA}" não volta com a chave ligada`);
+if (achatar(comLeitura.operador).some(x => x.label === LEITURA)) erros.push(`VAZAMENTO: operador vê "${LEITURA}" com a chave ligada`);
+const semAcoes = achatar(montarMenu({ ...CTX, master: true, mostrarAcoesComercial: false }));
+for (const l of ['Ações do Comercial', 'Minha Carteira', 'Contato Diário · Análise', 'Contato Diário · Registrar', 'Acompanhamento de Negociações']) {
+    if (semAcoes.some(x => x.label === l)) erros.push(`"${l}" apareceu com mostrarAcoesComercial=false`);
+}
+const crm = menus.master.secoes.flatMap(s => s.itens).find(i => i.id === 'crm');
+if (crm?.label !== 'Cotações via e-mail') erros.push('item crm não está com o rótulo "Cotações via e-mail"');
 
 console.log(`\n${'='.repeat(56)}`);
 if (erros.length) {
