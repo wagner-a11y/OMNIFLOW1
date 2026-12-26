@@ -4970,7 +4970,7 @@ Disponibilidade: ${disponibilidade}`;
                                             </div>
 
                                             {/* Fretebras: só abre o WhatsApp do bot com a oferta preenchida. */}
-                                            <BotaoFretebras origem={origin} destino={destination} veiculo={vehicleType} pisoAntt={anttFloor} />
+                                            <BotaoFretebras origem={origin} destino={destination} veiculo={vehicleType} produto={merchandiseType} pesoKg={parseFloat(weight.replace(',', '.')) || 0} pisoAntt={anttFloor} />
 
                                             <div className="grid grid-cols-2 gap-2 w-full mt-2">
                                                 {/* Perdido: livre em cotação de Pauta. Se já é Ganha, marcar Perdida é rebaixamento

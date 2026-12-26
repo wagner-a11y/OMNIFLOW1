@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import {
-    FRETEBRAS_BOT_NUMERO, mensagemFretebras, podePublicarFretebras, urlFretebras, veiculoFretebras,
+    FRETEBRAS_BOT_NUMERO, mensagemFretebras, pendenciasFretebras, podePublicarFretebras, urlFretebras, veiculoFretebras,
 } from '../utils/fretebras';
 
 interface Props {
     origem: string;
     destino: string;
     veiculo: string;
+    /** "Tipo da Mercadoria" da calculadora. */
+    produto: string;
+    /** "Peso KG" da calculadora, já em número. */
+    pesoKg: number;
     /** Pré-preenche o valor quando o operador troca "Combinar" por número. */
     pisoAntt: number | null;
 }
@@ -15,8 +19,11 @@ interface Props {
  * "Publicar no Fretebras": abre o WhatsApp do bot com a oferta preenchida.
  * Não envia nada — o operador revisa no WhatsApp e manda.
  */
-const BotaoFretebras: React.FC<Props> = ({ origem, destino, veiculo, pisoAntt }) => {
+const BotaoFretebras: React.FC<Props> = ({ origem, destino, veiculo, produto, pesoKg, pisoAntt }) => {
     const [aberto, setAberto] = useState(false);
+    // Clicou com produto/peso faltando: mostra o aviso em vez de abrir o modal.
+    const [avisoPendencia, setAvisoPendencia] = useState(false);
+    const pendencias = pendenciasFretebras({ produto, pesoKg });
     const [usarValor, setUsarValor] = useState(false);
     const [valor, setValor] = useState('');
 
@@ -29,9 +36,12 @@ const BotaoFretebras: React.FC<Props> = ({ origem, destino, veiculo, pisoAntt })
 
     const numero = Number(valor.replace(/\./g, '').replace(',', '.'));
     const frete = usarValor && Number.isFinite(numero) && numero > 0 ? numero : null;
-    const mensagem = mensagemFretebras({ origem, destino, veiculo, frete });
+    const mensagem = mensagemFretebras({ origem, destino, veiculo, frete, produto, pesoKg });
 
     const abrir = () => {
+        // Produto e peso são obrigatórios: sem eles o WhatsApp não abre.
+        if (pendencias.length > 0) { setAvisoPendencia(true); return; }
+        setAvisoPendencia(false);
         setUsarValor(false);
         setValor(pisoAntt !== null && pisoAntt > 0 ? pisoAntt.toFixed(2).replace('.', ',') : '');
         setAberto(true);
@@ -48,6 +58,15 @@ const BotaoFretebras: React.FC<Props> = ({ origem, destino, veiculo, pisoAntt })
             >
                 Publicar no Fretebras
             </button>
+
+            {/* Some sozinho quando o operador preenche o que faltava. */}
+            {avisoPendencia && pendencias.length > 0 && (
+                <p role="alert" className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800">
+                    Para publicar no Fretebras, preencha {pendencias.includes('produto') && pendencias.includes('peso')
+                        ? 'o Tipo da Mercadoria e o Peso (kg)'
+                        : pendencias.includes('produto') ? 'o Tipo da Mercadoria' : 'o Peso (kg)'} na calculadora.
+                </p>
+            )}
 
             {aberto && mensagem && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setAberto(false)}>
