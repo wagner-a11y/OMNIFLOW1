@@ -61,6 +61,31 @@ export interface DadosFretebras {
     veiculo: string;
     /** null = "Combinar". Número vai com ponto decimal (10233.46). */
     frete: number | null;
+    /** "Tipo da Mercadoria" da calculadora (merchandiseType). Obrigatório para publicar. */
+    produto: string;
+    /** "Peso KG" da calculadora, já em número. Obrigatório (> 0) para publicar. */
+    pesoKg: number;
+}
+
+/** Texto padrão da forma de pagamento: o operador edita no WhatsApp se for outra. */
+export const PAGAMENTO_PADRAO_FRETEBRAS = 'Pix';
+
+export type PendenciaFretebras = 'produto' | 'peso';
+
+/**
+ * O que falta na calculadora para publicar. Vazio = pode publicar.
+ * O botão continua clicável; com pendência, mostra o aviso em vez de abrir o WhatsApp.
+ */
+export function pendenciasFretebras(d: Pick<DadosFretebras, 'produto' | 'pesoKg'>): PendenciaFretebras[] {
+    const falta: PendenciaFretebras[] = [];
+    if (!(d.produto || '').trim()) falta.push('produto');
+    if (!(Number.isFinite(d.pesoKg) && d.pesoKg > 0)) falta.push('peso');
+    return falta;
+}
+
+/** Peso em kg, sem separador de milhar; decimal com ponto, como o frete (12000 / 1250.5). */
+export function pesoTexto(kg: number): string {
+    return `${Number.isInteger(kg) ? String(kg) : String(Number(kg.toFixed(2)))} kg`;
 }
 
 /** Veículo publicável? Devolve o mapeamento, ou null (sem mapeamento / Aéreo). */
@@ -77,9 +102,10 @@ export function freteTexto(frete: number | null): string {
     return frete !== null && Number.isFinite(frete) && frete > 0 ? frete.toFixed(2) : 'Combinar';
 }
 
-/** Mensagem no formato exato do bot. null quando não dá para publicar. */
+/** Mensagem no formato exato do bot. null quando não dá para publicar (inclui produto/peso faltando). */
 export function mensagemFretebras(d: DadosFretebras): string | null {
     if (!podePublicarFretebras(d)) return null;
+    if (pendenciasFretebras(d).length > 0) return null;
     const v = veiculoFretebras(d.veiculo);
     if (!v) return null;
     return [
@@ -87,8 +113,10 @@ export function mensagemFretebras(d: DadosFretebras): string | null {
         '',
         `ORIGEM (Obrigatório CIDADE/UF): ${cidadeUf(d.origem)}`,
         `DESTINO (Obrigatório CIDADE/UF): ${cidadeUf(d.destino)}`,
-        'PRODUTO (Obrigatório): Informe um produto',
+        `PRODUTO (Obrigatório): ${d.produto.trim()}`,
+        `PESO: ${pesoTexto(d.pesoKg)}`,
         `FRETE A PAGAR: ${freteTexto(d.frete)}`,
+        `PAGAMENTO: ${PAGAMENTO_PADRAO_FRETEBRAS}`,
         `VEÍCULO: ${v.veiculo}`,
         `CARROCERIA: ${v.carroceria ?? CARROCERIA_PADRAO_FRETEBRAS}`,
         'RASTREADA: Não',
