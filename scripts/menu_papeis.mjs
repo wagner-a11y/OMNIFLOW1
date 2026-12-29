@@ -31,6 +31,7 @@ const CTX = {
     mostrarAcoesComercial: true,
     mostrarNegociacoes: true,
     mostrarLeituraEmail: false,
+    mostrarCalcArmazenagem: true,
 };
 
 const achatar = (m) => {
@@ -79,6 +80,8 @@ const DE_TODOS = [
     // poder cadastrar (a trava de escrita é a RLS de fast_delivery_planta).
     'Acompanhamento PPFY', 'Importar Cargas Suzano', 'Fast', 'Demais Plantas', 'Plantas (origem)',
     'Cadastro Motorista', 'Cadastro Veículo', 'Cadastro Conjunto',
+    // Calculadora de Armazenagem: todos veem (a Tabela 2 é só master dentro da tela).
+    'Calculadora de Armazenagem',
 ];
 
 const rotulos = Object.fromEntries(
@@ -125,6 +128,9 @@ const semAcoes = achatar(montarMenu({ ...CTX, master: true, mostrarAcoesComercia
 for (const l of ['Ações do Comercial', 'Minha Carteira', 'Contato Diário · Análise', 'Contato Diário · Registrar', 'Acompanhamento de Negociações']) {
     if (semAcoes.some(x => x.label === l)) erros.push(`"${l}" apareceu com mostrarAcoesComercial=false`);
 }
+// Chave MOSTRAR_CALC_ARMAZENAGEM desligada: some para os dois.
+const semArmazenagem = achatar(montarMenu({ ...CTX, master: true, mostrarCalcArmazenagem: false }));
+if (semArmazenagem.some(x => x.label === 'Calculadora de Armazenagem')) erros.push('"Calculadora de Armazenagem" apareceu com mostrarCalcArmazenagem=false');
 const crm = menus.master.secoes.flatMap(s => s.itens).find(i => i.id === 'crm');
 if (crm?.label !== 'Cotações via e-mail') erros.push('item crm não está com o rótulo "Cotações via e-mail"');
 

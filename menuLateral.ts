@@ -50,6 +50,8 @@ export interface ContextoMenu {
     mostrarNegociacoes: boolean;
     /** "Leitura de E-mail (teste)". Só master, e só com a chave ligada. */
     mostrarLeituraEmail: boolean;
+    /** "Calculadora de Armazenagem". Todos veem; a Tabela 2 é só master DENTRO da tela. */
+    mostrarCalcArmazenagem: boolean;
 }
 
 /**
@@ -99,6 +101,12 @@ export function montarMenu(ctx: ContextoMenu): { secoes: SecaoMenu[]; soltos: It
                 // experimental, roda contra a cota paga do Qualp e nao persiste
                 // nada. Destravar = tirar o master.
                 { id: 'bid-lote', label: 'Bid em Lote', master: true },
+                // Armazenagem e reentrega (v1: só calcula, não salva nem gera PDF).
+                // Todos veem; o controle interno (margem/imposto) é só master
+                // dentro da tela. Ocultar = chave MOSTRAR_CALC_ARMAZENAGEM no App.
+                ...(ctx.mostrarCalcArmazenagem
+                    ? [{ id: 'calc-armazenagem', label: 'Calculadora de Armazenagem' }]
+                    : []),
                 { id: 'dashboard', label: 'Dashboard' },
                 ...acoesComercial,
                 ...painelTv,

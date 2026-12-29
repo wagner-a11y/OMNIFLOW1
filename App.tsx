@@ -4,11 +4,12 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import GerarPropostaModal, { type OpcoesProposta } from './components/GerarPropostaModal';
 import { gerarPropostaPdf, type LogoProposta } from './services/propostaPdf';
 import {
-    Activity, AlertTriangle, ArrowDown, ArrowRight, Award, BarChart3, Calendar, Check, CheckCircle, ChevronDown, Clock, Copy as ClipboardCopy, CopyPlus, DollarSign, Download, Edit3, FileDown, FileText, Factory, Hash, History, IdCard, ImageIcon, Info, Key, Layers, Link2, Lock, LogOut, Map as MapIcon, Package, Percent, PieChart, Plus, PlusCircle, RotateCcw, Save, Scale, Search, Send, Settings, Sparkles, Target, ThumbsDown, ThumbsUp, Trash2, TrendingUp, Truck, Tv, Upload, UserCheck, Users, Wrench, X, Zap
+    Activity, AlertTriangle, ArrowDown, ArrowRight, Award, BarChart3, Calendar, Check, CheckCircle, ChevronDown, Clock, Copy as ClipboardCopy, CopyPlus, DollarSign, Download, Edit3, FileDown, FileText, Factory, Hash, History, IdCard, ImageIcon, Info, Key, Layers, Link2, Lock, LogOut, Map as MapIcon, Package, Percent, PieChart, Plus, PlusCircle, RotateCcw, Save, Scale, Warehouse, Search, Send, Settings, Sparkles, Target, ThumbsDown, ThumbsUp, Trash2, TrendingUp, Truck, Tv, Upload, UserCheck, Users, Wrench, X, Zap
 } from 'lucide-react';
 import { calcularCustosOcultos } from './utils/custosOcultos';
 import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESUMIDO_PADRAO, montarFechamento } from './utils/conferenciaGerencial';
 import ConferenciaGerencial from './components/ConferenciaGerencial';
+import CalculadoraArmazenagem from './components/CalculadoraArmazenagem';
 import { textoRelatorioFrete } from './utils/relatorioFrete';
 import BotaoFretebras from './components/BotaoFretebras';
 import { calcularPreco } from './utils/motorPreco';
@@ -34,7 +35,7 @@ const ICONES_MENU: Record<string, any> = {
     prospeccao: Target, new: PlusCircle, dashboard: BarChart3, history: History,
     'acoes-comercial': Layers, 'contato-diario': UserCheck, 'cd-cobranca': PieChart,
     'cd-registro': FileText, negocios: Activity, 'painel-tv': Tv,
-    tracking: Activity, 'fast-delivery': Zap, 'bid-lote': Scale,
+    tracking: Activity, 'fast-delivery': Zap, 'bid-lote': Scale, 'calc-armazenagem': Warehouse,
     'importar-suzano': Layers, 'suzano-plantas': Factory, 'demais-plantas': Package, 'fast-cariacica': Zap,
     'cadastro-motorista': IdCard, 'cadastro-proprietario': UserCheck,
     'cadastro-veiculo': Truck, 'cadastro-conjunto': Link2,
@@ -57,6 +58,9 @@ const MOSTRAR_NEGOCIACOES = true;
 // "Leitura de E-mail (teste)" no menu (só master). LIMPEZA DE TELAS: oculto (false).
 // A tela gmail-intake continua no código. Voltar a mostrar = true.
 const MOSTRAR_LEITURA_EMAIL = false;
+// Calculadora de Armazenagem e Reentrega (v1). Todos veem; Tabela 2 só master.
+// Ocultar do menu = false (a tela continua no código).
+const MOSTRAR_CALC_ARMAZENAGEM = true;
 
 // ---- Limpeza do Dashboard: blocos ocultos, código intacto. Voltar = true. ----
 /** Painel do Dia: cotações, fechadas e conversão de hoje. */
@@ -298,7 +302,7 @@ const App: React.FC = () => {
     // Só o setter é usado: o valor alimenta o banco, não a tela.
     const [, setSpotStats] = useState({ simulated: 0, converted: 0 });
 
-    const [activeTab, setActiveTab] = useState<'new' | 'history' | 'dashboard' | 'crm' | 'tracking' | 'trash' | 'prospeccao' | 'contato-diario' | 'cd-registro' | 'cd-cobranca' | 'negocios' | 'cadastro-motorista' | 'cadastro-proprietario' | 'cadastro-veiculo' | 'cadastro-conjunto' | 'fast-delivery' | 'fast-cariacica' | 'suzano-plantas' | 'demais-plantas' | 'gmail-intake' | 'bid-lote'>('dashboard');
+    const [activeTab, setActiveTab] = useState<'new' | 'history' | 'dashboard' | 'crm' | 'tracking' | 'trash' | 'prospeccao' | 'contato-diario' | 'cd-registro' | 'cd-cobranca' | 'negocios' | 'cadastro-motorista' | 'cadastro-proprietario' | 'cadastro-veiculo' | 'cadastro-conjunto' | 'fast-delivery' | 'fast-cariacica' | 'suzano-plantas' | 'demais-plantas' | 'gmail-intake' | 'bid-lote' | 'calc-armazenagem'>('dashboard');
     // Seções da barra lateral. Mapa vazio = TODAS recolhidas, que é como a tela nasce.
     // A mesma chave serve pro subgrupo "Ações do Comercial" dentro de Comercial.
     const [secoesAbertas, setSecoesAbertas] = useState<Record<string, boolean>>({});
@@ -2984,6 +2988,7 @@ Disponibilidade: ${disponibilidade}`;
                             mostrarAcoesComercial: MOSTRAR_ACOES_COMERCIAL,
                             mostrarNegociacoes: MOSTRAR_NEGOCIACOES,
                             mostrarLeituraEmail: MOSTRAR_LEITURA_EMAIL,
+                            mostrarCalcArmazenagem: MOSTRAR_CALC_ARMAZENAGEM,
                         });
 
                         const irPara = (id: string) => {
@@ -3103,6 +3108,7 @@ Disponibilidade: ${disponibilidade}`;
                                         activeTab === 'demais-plantas' ? 'Demais Plantas · Prévia' :
                                         activeTab === 'fast-cariacica' ? 'Suzano Fast Cariacica · Prévia' :
                                         activeTab === 'bid-lote' ? 'Bid em Lote · estudo de precificação' :
+                                        activeTab === 'calc-armazenagem' ? 'Calculadora de Armazenagem e Reentrega' :
                                             activeTab === 'new' ? 'Nova Cotação' : 'Histórico'}
                     </h2>
                     {activeTab === 'history' && (
@@ -3142,6 +3148,14 @@ Disponibilidade: ${disponibilidade}`;
                     {/* Revisão da leitura de e-mail (etapa 1a, modo seco): leitura pura do
                         log, não cria nem altera cotação nenhuma. */}
                     {activeTab === 'gmail-intake' && <GmailIntakeBoard />}
+
+                    {activeTab === 'calc-armazenagem' && (
+                        <CalculadoraArmazenagem
+                            ehMaster={ehMaster}
+                            usuario={{ id: currentUser.id, name: currentUser.name }}
+                            onFeedback={showFeedback}
+                        />
+                    )}
 
                     {activeTab === 'bid-lote' && (
                         <BidHistorico
