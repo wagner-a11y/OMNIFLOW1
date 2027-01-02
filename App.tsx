@@ -11,6 +11,7 @@ import { calcularConferenciaGerencial, normalizarCreditoPresumido, CREDITO_PRESU
 import ConferenciaGerencial from './components/ConferenciaGerencial';
 import CalculadoraArmazenagem from './components/CalculadoraArmazenagem';
 import { textoRelatorioFrete } from './utils/relatorioFrete';
+import { marcaEmailDe } from './utils/marcaEmail';
 import BotaoFretebras from './components/BotaoFretebras';
 import { calcularPreco } from './utils/motorPreco';
 import { calcularReverso } from './utils/calcReverso';
@@ -2366,6 +2367,10 @@ const App: React.FC = () => {
             // Marca de controle: preço veio de tabela/contrato. Preserva a marca de
             // uma cotação que já era tabelada, mesmo reeditada no modo Calcular.
             tipoPrecificacao: modoTabelado ? 'tabelado' : existingQuote?.tipoPrecificacao,
+            // Marca de e-mail (origem_entrada, gmail_message_id, gmail_confianca):
+            // quem grava é a gmail-intake; aqui só se preserva. Sem isto, salvar
+            // um card de e-mail pela calculadora regravava as três vazias.
+            ...marcaEmailDe(existingQuote),
             otherCosts
         };
 
